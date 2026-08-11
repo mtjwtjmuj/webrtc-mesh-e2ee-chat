@@ -1,0 +1,3112 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="
+  script-src 'unsafe-inline' 'self';
+  style-src 'unsafe-inline' 'self';
+  img-src 'self' data: blob:;
+  media-src 'self' data: blob:;
+  connect-src 'self' wss: ws: blob: data: file:;
+  object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101416">
+<meta name="description" content="ブラウザで動くP2Pメッセンジャー。HTMLファイル1つ、サーバー不要。">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2211%22%20fill%3D%22%23151b1d%22%2F%3E%3Cpath%20d%3D%22M13%2045%20A%2021%2021%200%200%201%2051%2045%22%20fill%3D%22none%22%20stroke%3D%22%232f6e48%22%20stroke-width%3D%224%22%2F%3E%3Cpath%20d%3D%22M32%2042%20L45%2021%22%20stroke%3D%22%236cf39a%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2242%22%20r%3D%225%22%20fill%3D%22%232a3336%22%20stroke%3D%22%23000%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E">
+<title>webrtc-mesh-e2ee-chat</title>
+<style>
+
+/* ════════════════════════════════════════════════════════════
+   webrtc-mesh-e2ee-chat
+   WebRTC DataChannel によるP2Pチャット
+   HTMLファイル1つ / 外部依存なし / vanilla JS
+
+   secp256k1 + BIP-340 Schnorr … Nostr合図の署名と一時鍵の認証
+   三重DH + Double Ratchet      … 1通ごとの前方秘匿と自己回復
+   AES-256-GCM                  … 本文・ファイル・端末内の記録
+   PBKDF2-SHA256 60万回         … パスフレーズから秘密鍵の保存を開く
+
+   仕様と限界はアプリ内「About」を参照。
+   ════════════════════════════════════════════════════════════ */
+:root{
+  --chassis:#101416; --chassis-2:#0a0d0e;
+  --panel:#20272a; --panel-hi:#2b3438; --panel-lo:#161c1e;
+  --groove:#0c1011;
+  --engrave:#71857f; --engrave-dim:#4b5a56;
+  --text:#c4d3ce;
+  --phos:#6cf39a; --phos-dim:#2f6e48;
+  --amber:#ffb44a; --amber-dim:#7a5620;
+  --fault:#ff5a4d; --fault-dim:#7a2a24;
+  --ice:#5ad8ff; --violet:#b48aff;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Roboto Mono","Noto Sans JP",monospace;
+  --r:3px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;
+  background:radial-gradient(120% 90% at 50% -10%,#1b2225 0%,var(--chassis) 45%,var(--chassis-2) 100%);
+  color:var(--text);font-family:var(--mono);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;overflow:hidden}
+.scan{position:fixed;inset:0;pointer-events:none;z-index:9999;
+  background:repeating-linear-gradient(to bottom,rgba(0,0,0,.16) 0 1px,transparent 1px 3px);
+  opacity:.4;mix-blend-mode:multiply}
+@media (prefers-reduced-motion:no-preference){
+  .scan::after{content:"";position:absolute;inset:0;height:38%;
+    background:linear-gradient(to bottom,transparent,rgba(108,243,154,.035) 50%,transparent);
+    animation:sweep 9s linear infinite}}
+@keyframes sweep{from{transform:translateY(-100%)}to{transform:translateY(360%)}}
+
+.rig{height:100%;display:flex;flex-direction:column;padding:10px;gap:10px;max-width:1600px;margin:0 auto}
+.nameplate{flex:0 0 auto;display:flex;align-items:center;gap:18px;padding:9px 16px;
+  background:linear-gradient(180deg,var(--panel-hi),var(--panel) 60%,var(--panel-lo));
+  border:1px solid #000;border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 2px 8px rgba(0,0,0,.6)}
+.brand{font-size:19px;font-weight:700;letter-spacing:.30em;color:#dfeae5;white-space:nowrap;
+  text-shadow:0 1px 0 #000,0 -1px 0 rgba(255,255,255,.14)}
+.brand small{display:block;font-size:9px;letter-spacing:.24em;font-weight:400;color:var(--engrave);margin-top:2px}
+.plate-sub{font-size:10px;letter-spacing:.18em;color:var(--engrave-dim);padding-left:16px;
+  border-left:1px solid #000;box-shadow:-1px 0 0 rgba(255,255,255,.06);
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plate-right{display:flex;align-items:center;gap:14px;flex:0 0 auto}
+
+.panel{position:relative;
+  background:
+    radial-gradient(circle at 9px 9px,#414c50 0 2.6px,#0b0e0f 2.6px 4.2px,transparent 4.3px),
+    radial-gradient(circle at calc(100% - 9px) 9px,#414c50 0 2.6px,#0b0e0f 2.6px 4.2px,transparent 4.3px),
+    radial-gradient(circle at 9px calc(100% - 9px),#414c50 0 2.6px,#0b0e0f 2.6px 4.2px,transparent 4.3px),
+    radial-gradient(circle at calc(100% - 9px) calc(100% - 9px),#414c50 0 2.6px,#0b0e0f 2.6px 4.2px,transparent 4.3px),
+    linear-gradient(180deg,var(--panel-hi) 0%,var(--panel) 14%,var(--panel) 86%,var(--panel-lo) 100%);
+  background-repeat:no-repeat;border:1px solid #000;border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06),inset 0 -1px 0 rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.5);
+  display:flex;flex-direction:column;min-height:0}
+.panel > h2{flex:0 0 auto;margin:0;font-size:9.5px;font-weight:600;letter-spacing:.26em;
+  text-transform:uppercase;color:var(--engrave);padding:9px 18px 8px;
+  border-bottom:1px solid var(--groove);box-shadow:0 1px 0 rgba(255,255,255,.05);
+  display:flex;align-items:center;justify-content:space-between;gap:10px}
+.panel > h2 em{font-style:normal;color:var(--engrave-dim);letter-spacing:.14em;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pbody{flex:1 1 auto;min-height:0;padding:14px;overflow:auto}
+
+.bays{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:368px minmax(0,1fr) 296px;gap:10px}
+.bay-r{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:10px;min-height:0}
+.bay-c.drop{box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 0 1px var(--phos),0 0 24px rgba(108,243,154,.2)}
+
+.lbl{display:block;font-size:9px;letter-spacing:.20em;text-transform:uppercase;color:var(--engrave-dim);margin:0 0 5px}
+.stack{margin-bottom:14px}
+.row{display:flex;gap:8px;align-items:center}
+.row > .btn{width:auto;flex:1 1 auto}
+
+.btn{appearance:none;cursor:pointer;font-family:var(--mono);font-size:10.5px;letter-spacing:.16em;
+  text-transform:uppercase;padding:9px 14px;width:100%;color:#d2ded9;
+  background:linear-gradient(180deg,#394448,#252e31 55%,#1b2224);
+  border:1px solid #000;border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.11),0 2px 0 #000,0 3px 7px rgba(0,0,0,.5);
+  transition:transform .08s,box-shadow .08s,filter .15s}
+.btn:hover:not(:disabled){filter:brightness(1.15)}
+.btn:active:not(:disabled){transform:translateY(2px);box-shadow:inset 0 2px 4px rgba(0,0,0,.7),0 1px 0 #000}
+.btn:disabled{opacity:.32;cursor:not-allowed}
+.btn:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.btn.go{color:#0d1a12;background:linear-gradient(180deg,#7ef4a6,#41b96f 55%,#2c8d51);text-shadow:0 1px 0 rgba(255,255,255,.3)}
+.btn.warn{color:#1c1204;background:linear-gradient(180deg,#ffc46a,#d9902c 55%,#a86c1c)}
+.btn.cut{color:#faded9;background:linear-gradient(180deg,#8d3a33,#66231e 55%,#4a1815)}
+.btn.vio{color:#160d24;background:linear-gradient(180deg,#c9a7ff,#8f63d6 55%,#6b45a8)}
+.btn.sm{width:auto;padding:6px 11px;font-size:9.5px;letter-spacing:.12em}
+.btn.tiny{width:auto;padding:4px 9px;font-size:9px;letter-spacing:.1em}
+
+.fld,textarea.fld{width:100%;font-family:var(--mono);font-size:12px;color:var(--phos);
+  background:var(--groove);border:1px solid #000;border-radius:2px;padding:8px 10px;
+  box-shadow:inset 0 2px 5px rgba(0,0,0,.8),0 1px 0 rgba(255,255,255,.05);caret-color:var(--phos)}
+.fld:focus{outline:none;box-shadow:inset 0 2px 5px rgba(0,0,0,.8),0 0 0 1px var(--phos-dim),0 0 12px rgba(108,243,154,.16)}
+textarea.fld{resize:vertical;min-height:70px;line-height:1.4;word-break:break-all;font-size:10.5px}
+.fld::placeholder{color:#3d4a47;letter-spacing:.06em}
+.chk{display:flex;align-items:center;gap:8px;font-size:10px;color:var(--engrave);cursor:pointer;padding:4px 0}
+.chk input{accent-color:#41b96f;width:13px;height:13px}
+
+/* ── ロック画面 ── */
+.vault{position:fixed;inset:0;z-index:500;display:grid;place-items:center;padding:20px;
+  background:radial-gradient(90% 70% at 50% 30%,#161d20,#080b0c 75%)}
+.vault.hidden{display:none}
+.vbox{width:min(430px,100%);border:1px solid #000;border-radius:4px;padding:26px 26px 22px;
+  background:
+    radial-gradient(circle at 12px 12px,#414c50 0 2.8px,#0b0e0f 2.8px 4.5px,transparent 4.6px),
+    radial-gradient(circle at calc(100% - 12px) 12px,#414c50 0 2.8px,#0b0e0f 2.8px 4.5px,transparent 4.6px),
+    radial-gradient(circle at 12px calc(100% - 12px),#414c50 0 2.8px,#0b0e0f 2.8px 4.5px,transparent 4.6px),
+    radial-gradient(circle at calc(100% - 12px) calc(100% - 12px),#414c50 0 2.8px,#0b0e0f 2.8px 4.5px,transparent 4.6px),
+    linear-gradient(180deg,#2c3538,#20272a 16%,#1a2123);
+  background-repeat:no-repeat;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 50px rgba(0,0,0,.75)}
+.vbox .brand{font-size:17px;margin-bottom:20px}
+.vtitle{font-size:11px;letter-spacing:.28em;text-transform:uppercase;color:var(--amber);margin:0 0 4px}
+.vsub{font-size:11px;color:var(--engrave);margin:0 0 18px;line-height:1.6}
+.tumblers{display:flex;gap:4px;margin:9px 0 4px;height:16px}
+.tumblers i{flex:1;border-radius:1px;background:#0d1112;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.9),0 1px 0 rgba(255,255,255,.05);transition:background .25s,box-shadow .25s}
+.tumblers i.set{background:linear-gradient(180deg,#8be0a8,#3f9c63);
+  box-shadow:0 0 7px rgba(108,243,154,.45),inset 0 1px 0 rgba(255,255,255,.35)}
+.tumblers i.weak{background:linear-gradient(180deg,#e0b06a,#9c6f2b);box-shadow:0 0 7px rgba(255,180,74,.4)}
+.vmeta{display:flex;justify-content:space-between;font-size:9px;letter-spacing:.14em;color:var(--engrave-dim);text-transform:uppercase}
+.vmsg{font-size:11px;color:var(--fault);min-height:18px;margin:10px 0 0;line-height:1.5}
+.vnote{font-size:9.5px;color:var(--engrave-dim);line-height:1.6;margin:16px 0 0;
+  border-top:1px solid var(--groove);box-shadow:0 -1px 0 rgba(255,255,255,.04);padding-top:12px}
+
+/* ── プロフィール dossier ── */
+[data-acc="phos"]  {--acc-1:#6cf39a;--acc-2:#16371f}
+[data-acc="amber"] {--acc-1:#ffb44a;--acc-2:#3b2a0e}
+[data-acc="ice"]   {--acc-1:#5ad8ff;--acc-2:#0f2e3b}
+[data-acc="violet"]{--acc-1:#b48aff;--acc-2:#26193b}
+[data-acc="rust"]  {--acc-1:#ff7a5a;--acc-2:#3b1a12}
+[data-acc="steel"] {--acc-1:#9fb3ad;--acc-2:#222a2c}
+.dossier{position:relative;border:1px solid #000;border-radius:2px;margin-bottom:14px;overflow:hidden;
+  background:linear-gradient(180deg,#131a1c,#0c1112);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 2px 8px rgba(0,0,0,.5)}
+.dsr-banner{height:54px;position:relative;background-size:cover;background-position:center;
+  background-color:var(--acc-2);
+  background-image:linear-gradient(118deg,var(--acc-2),#0e1315 78%)}
+.dsr-banner.img{background-image:none}
+.dsr-banner::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(0,0,0,.02) 40%,rgba(10,13,14,.9))}
+.dsr-banner::before{content:"";position:absolute;inset:0;
+  background:repeating-linear-gradient(90deg,rgba(0,0,0,.16) 0 2px,transparent 2px 5px);opacity:.5}
+.dsr-body{position:relative;padding:0 12px 11px;margin-top:-20px}
+.dsr-face{width:50px;height:50px;border:2px solid #080b0c;border-radius:2px;overflow:hidden;position:relative;z-index:1;
+  background:linear-gradient(180deg,#2c3639,#151b1d);box-shadow:0 3px 10px rgba(0,0,0,.75);
+  display:grid;place-items:center}
+.dsr-face img{width:100%;height:100%;object-fit:cover;display:block}
+.dsr-face b{font-size:20px;color:var(--acc-1);letter-spacing:.02em;text-shadow:0 0 10px currentColor}
+.dsr-name{margin-top:7px;font-size:14px;color:#e4efe9;letter-spacing:.06em;font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsr-serial{font-size:10.5px;letter-spacing:.16em;color:var(--acc-1)}
+.dsr-status{font-size:10.5px;color:var(--engrave);margin-top:4px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsr-bio{font-size:10.5px;color:var(--engrave);line-height:1.65;margin-top:8px;white-space:pre-wrap;
+  border-top:1px solid rgba(0,0,0,.55);box-shadow:0 -1px 0 rgba(255,255,255,.04);padding-top:8px}
+.dsr-npub{font-size:9px;color:var(--engrave-dim);word-break:break-all;line-height:1.4;margin-top:8px}
+.stamp{position:absolute;right:9px;bottom:9px;transform:rotate(-11deg);pointer-events:none;
+  border:2px solid rgba(108,243,154,.45);border-radius:3px;padding:2px 8px;
+  font-size:8.5px;letter-spacing:.22em;color:rgba(108,243,154,.7);
+  text-shadow:0 0 9px rgba(108,243,154,.35);background:rgba(9,20,13,.35)}
+.accs{display:flex;gap:6px}
+.accs button{flex:1;height:22px;border:1px solid #000;border-radius:2px;cursor:pointer;padding:0;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 1px 0 #000;transition:box-shadow .15s,transform .08s}
+.accs button:active{transform:translateY(1px)}
+.accs button[aria-pressed="true"]{box-shadow:0 0 0 1px #dfece6,0 0 11px currentColor}
+.accs button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+
+/* ── 鍵板・着信 ── */
+
+.keyplate{display:none;border:1px solid #000;border-radius:2px;padding:12px;margin-bottom:14px;
+  background:linear-gradient(180deg,#12101a,#0d0b13);box-shadow:inset 0 2px 8px rgba(0,0,0,.8)}
+.keyplate.on{display:block}
+.keyplate.ok{box-shadow:inset 0 2px 8px rgba(0,0,0,.8),0 0 0 1px #3d6b4c,0 0 16px rgba(108,243,154,.12)}
+.kp-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.kp-head span{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:var(--engrave-dim)}
+.kp-head b{margin-left:auto;font-size:10px;letter-spacing:.14em;color:var(--amber)}
+.kp-head b.ok{color:var(--phos)}
+.sngrid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px 6px;margin-bottom:11px}
+.sngrid span{font-size:13.5px;letter-spacing:.10em;text-align:center;padding:5px 0;
+  color:var(--violet);background:rgba(180,138,255,.06);border-radius:2px;
+  font-variant-numeric:tabular-nums;text-shadow:0 0 8px rgba(180,138,255,.35)}
+.keyplate.ok .sngrid span{color:var(--phos);background:rgba(108,243,154,.07);text-shadow:0 0 8px rgba(108,243,154,.3)}
+.kp-note{font-size:9.5px;color:var(--engrave-dim);line-height:1.6;margin:0 0 10px}
+
+.hail{display:none;border:1px solid var(--amber-dim);border-radius:2px;padding:11px 12px;margin-bottom:14px;
+  background:repeating-linear-gradient(135deg,#231b0c 0 10px,#1c1609 10px 20px);
+  box-shadow:0 0 18px rgba(255,180,74,.14)}
+.hail.on{display:block;animation:hailpulse 1.4s ease-in-out infinite}
+@keyframes hailpulse{50%{box-shadow:0 0 26px rgba(255,180,74,.3)}}
+@media (prefers-reduced-motion:reduce){.hail.on{animation:none}}
+.hail h3{margin:0 0 4px;font-size:10px;letter-spacing:.24em;color:var(--amber);text-transform:uppercase}
+.hail p{margin:0 0 10px;font-size:11px;color:#d9c9a4;word-break:break-all}
+.hail p b{color:var(--violet);letter-spacing:.12em}
+
+/* ── ランプ・計器 ── */
+.lamp{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:#1a2022;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.9),0 1px 0 rgba(255,255,255,.06);transition:background .2s,box-shadow .2s}
+.lamp.g{background:var(--phos);box-shadow:0 0 8px var(--phos),inset 0 0 3px rgba(255,255,255,.7)}
+.lamp.a{background:var(--amber);box-shadow:0 0 8px var(--amber),inset 0 0 3px rgba(255,255,255,.7)}
+.lamp.r{background:var(--fault);box-shadow:0 0 8px var(--fault),inset 0 0 3px rgba(255,255,255,.7)}
+.lamp.v{background:var(--violet);box-shadow:0 0 8px var(--violet),inset 0 0 3px rgba(255,255,255,.7)}
+.lamp.blink{animation:bl 1s steps(2,end) infinite}
+@keyframes bl{50%{opacity:.25}}
+.pwr{display:flex;align-items:center;gap:7px;font-size:9px;letter-spacing:.2em;color:var(--engrave-dim)}
+
+.lampcol{display:flex;flex-direction:column;margin-bottom:14px}
+.lampcol div{display:flex;align-items:center;gap:9px;padding:5px 8px;font-size:10px;
+  letter-spacing:.10em;color:var(--engrave-dim);border-bottom:1px solid rgba(0,0,0,.4)}
+.lampcol div:last-child{border-bottom:0}
+.lampcol div.hit{color:var(--text)}
+
+.meter{margin:0 0 12px;padding:8px 8px 4px;background:linear-gradient(180deg,#0e1213,#141a1b);
+  border:1px solid #000;border-radius:2px;box-shadow:inset 0 2px 6px rgba(0,0,0,.8)}
+.meter svg{display:block;width:100%;height:auto}
+.needle{transform-origin:100px 88px;transition:transform .5s cubic-bezier(.34,1.3,.5,1)}
+.meter-read{display:flex;justify-content:space-between;align-items:baseline;padding:2px 6px 0;
+  font-size:10px;letter-spacing:.10em;color:var(--engrave-dim)}
+.meter-read b{font-size:15px;color:var(--phos);letter-spacing:.04em;font-weight:600}
+
+.gauges{display:flex;flex-direction:column}
+.gauges div{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;font-size:10px;
+  letter-spacing:.08em;color:var(--engrave-dim);border-bottom:1px solid rgba(0,0,0,.4)}
+.gauges div:last-child{border-bottom:0}
+.gauges b{color:var(--text);font-weight:500;text-align:right;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%}
+.gauges b.ok{color:var(--phos)} .gauges b.warn{color:var(--amber)}
+.gauges b.bad{color:var(--fault)} .gauges b.vio{color:var(--violet)}
+
+.relays{display:flex;flex-direction:column}
+.relays div.rl{display:flex;align-items:center;gap:8px;padding:5px 7px;font-size:10px;
+  color:var(--engrave-dim);border-bottom:1px solid rgba(0,0,0,.4)}
+.relays div.rl:last-child{border-bottom:0}
+.relays .rn{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.relays .rn.up{color:var(--text)}
+.relays .rc{flex:0 0 auto;font-size:9px;color:#3f4c49;font-variant-numeric:tabular-nums}
+
+/* ── ログ ── */
+.log{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;margin:0;
+  background:linear-gradient(180deg,#0b0f10,#0d1213);box-shadow:inset 0 3px 10px rgba(0,0,0,.75);
+  font-size:12.5px;line-height:1.62}
+.log::-webkit-scrollbar,.pbody::-webkit-scrollbar{width:9px}
+.log::-webkit-scrollbar-track,.pbody::-webkit-scrollbar-track{background:var(--groove)}
+.log::-webkit-scrollbar-thumb,.pbody::-webkit-scrollbar-thumb{background:#333e42;border:2px solid var(--groove);border-radius:5px}
+.line{display:flex;gap:10px;margin-bottom:3px;word-break:break-word;animation:in .18s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.line{animation:none}.needle{transition:none}.tape.run .holes{animation:none}}
+.ts{flex:0 0 auto;color:#33403d;font-size:10.5px;padding-top:2px;font-variant-numeric:tabular-nums}
+.who{flex:0 0 auto;font-size:10.5px;letter-spacing:.10em;padding-top:2px;min-width:78px}
+.msg{flex:1 1 auto;min-width:0;white-space:pre-wrap}
+.line.sys .who{color:var(--amber-dim)} .line.sys .msg{color:var(--amber)}
+.line.err .who{color:var(--fault-dim)} .line.err .msg{color:var(--fault)}
+.line.tx  .who{color:var(--phos-dim)}  .line.tx  .msg{color:var(--phos)}
+.line.rx  .who{color:#2f7f9c}          .line.rx  .msg{color:var(--ice)}
+.line.net .who{color:#5a4a7a}          .line.net .msg{color:#8f7bb8;font-size:11.5px}
+.line.sec .who{color:#6b4fa0}          .line.sec .msg{color:var(--violet)}
+.line.file .who{color:#7a6a3a}
+.line.file .msg{white-space:normal}
+
+/* ── 転送カード ── */
+.xfer{max-width:420px;border:1px solid #000;border-radius:2px;padding:9px 10px;
+  background:linear-gradient(180deg,#141a1c,#0e1314);box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 1px 4px rgba(0,0,0,.5)}
+.xf-top{display:flex;align-items:baseline;gap:8px;margin-bottom:7px}
+.xf-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:11.5px;color:var(--text)}
+.xf-size{flex:0 0 auto;font-size:9.5px;color:var(--engrave-dim);font-variant-numeric:tabular-nums}
+.tape{position:relative;height:15px;border:1px solid #000;border-radius:2px;overflow:hidden;
+  background:linear-gradient(180deg,#080b0c,#101618);box-shadow:inset 0 1px 4px rgba(0,0,0,.9)}
+.tape .fill{position:absolute;top:0;bottom:0;left:0;width:0%;
+  background:linear-gradient(180deg,rgba(126,244,166,.55),rgba(44,141,81,.6));transition:width .25s linear}
+.tape .holes{position:absolute;inset:0;
+  background:repeating-linear-gradient(90deg,transparent 0 9px,rgba(0,0,0,.6) 9px 13px)}
+.tape.run .holes{animation:tapemove .55s linear infinite}
+@keyframes tapemove{to{background-position:13px 0}}
+.tape.done .fill{background:linear-gradient(180deg,rgba(126,244,166,.3),rgba(44,141,81,.35))}
+.tape.bad .fill{background:linear-gradient(180deg,rgba(255,90,77,.5),rgba(122,42,36,.6))}
+.xf-bot{display:flex;align-items:center;gap:8px;margin-top:6px;
+  font-size:9.5px;color:var(--engrave-dim);letter-spacing:.06em}
+.xf-stat{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xf-stat.ok{color:var(--phos)} .xf-stat.bad{color:var(--fault)} .xf-stat.warn{color:var(--amber)}
+
+/* ── 受信メディア ── */
+.media{max-width:420px;margin-top:7px;border:1px solid #000;border-radius:2px;overflow:hidden;
+  background:#07090a;box-shadow:0 2px 8px rgba(0,0,0,.55)}
+.media img,.media video{display:block;width:100%;height:auto;max-height:320px;object-fit:contain;background:#000}
+.media img{cursor:zoom-in}
+.media.thumb img{filter:saturate(.85) brightness(.8)}
+.mediabar{display:flex;align-items:center;gap:8px;padding:5px 8px;font-size:9.5px;
+  color:var(--engrave-dim);border-top:1px solid #000;background:linear-gradient(180deg,#161d1f,#111719)}
+.mediabar a{color:var(--phos);text-decoration:none;letter-spacing:.1em}
+.mediabar a:hover{text-decoration:underline}
+.mediabar span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 画像の拡大表示 */
+.lightbox{position:fixed;inset:0;z-index:600;display:none;place-items:center;padding:24px;
+  background:rgba(4,6,7,.94);cursor:zoom-out}
+.lightbox.on{display:grid}
+.lightbox img{max-width:100%;max-height:100%;border:1px solid #000;box-shadow:0 20px 60px rgba(0,0,0,.8)}
+
+/* ── 送信部 ── */
+.composer{flex:0 0 auto;display:flex;gap:9px;align-items:flex-end;padding:11px 14px;
+  border-top:1px solid var(--groove);box-shadow:0 -1px 0 rgba(255,255,255,.05)}
+.composer textarea{flex:1 1 auto;resize:none;height:42px;max-height:120px;font-size:12.5px;color:var(--text)}
+.composer .btn{width:auto;flex:0 0 auto;height:42px;padding:0 18px}
+
+.caution{flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:7px 14px;font-size:9.5px;
+  letter-spacing:.10em;color:#8a7440;border:1px solid #000;border-radius:var(--r);
+  background:repeating-linear-gradient(135deg,#1a1710 0 9px,#141209 9px 18px)}
+.caution b{color:var(--amber);letter-spacing:.18em;flex:0 0 auto}
+.caution span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+details.diag{margin-top:6px;border-top:1px solid var(--groove);padding-top:10px;box-shadow:0 -1px 0 rgba(255,255,255,.04)}
+details.diag summary{cursor:pointer;font-size:9px;letter-spacing:.20em;text-transform:uppercase;
+  color:var(--engrave-dim);list-style:none;padding:2px 0;user-select:none}
+details.diag summary::-webkit-details-marker{display:none}
+details.diag summary::before{content:"▸ "}
+details.diag[open] summary::before{content:"▾ "}
+details.diag summary:hover{color:var(--engrave)}
+details.diag .in{padding-top:10px}
+.hint{font-size:9.5px;color:var(--engrave-dim);line-height:1.5;margin:6px 0 0}
+
+.peerlist{display:flex;flex-direction:column;margin-bottom:8px}
+.peerlist div{display:flex;align-items:center;gap:8px;padding:5px 6px;font-size:10px;
+  color:var(--engrave-dim);border-bottom:1px solid rgba(0,0,0,.4)}
+.peerlist div:last-child{border-bottom:0}
+.peerlist .pa{width:20px;height:20px;flex:0 0 auto;border:1px solid #000;border-radius:2px;
+  object-fit:cover;background:linear-gradient(180deg,#2c3639,#151b1d)}
+.peerlist .pn{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.peerlist .pf{flex:0 0 auto;color:var(--violet);font-size:9.5px}
+
+@media (max-width:1220px){
+  .bays{grid-template-columns:340px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .bay-r{grid-column:1/-1;grid-template-rows:none;grid-template-columns:1fr 1fr;max-height:230px}
+}
+@media (max-width:860px){
+  body{overflow:auto}
+  .rig{height:auto;min-height:100%}
+  .bays{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .bay-c{min-height:58vh}
+  .bay-r{grid-template-columns:1fr;max-height:none}
+  .nameplate{flex-wrap:wrap;gap:10px}
+  .plate-sub{border-left:0;box-shadow:none;padding-left:0;flex-basis:100%}
+  .sngrid{grid-template-columns:repeat(3,1fr)}
+  .who{min-width:0}
+  .xfer,.media{max-width:100%}
+}
+
+/* ════════ 名簿とルーム ════════ */
+.bays{grid-template-columns:372px minmax(0,1fr) 306px}
+.bay-r{grid-template-rows:auto minmax(0,1fr) auto}
+
+.roster{display:flex;flex-direction:column}
+.rrow{display:flex;align-items:center;gap:8px;padding:6px 7px;cursor:pointer;
+  border-bottom:1px solid rgba(0,0,0,.45);transition:background .15s}
+.rrow:last-child{border-bottom:0}
+.rrow:hover{background:rgba(255,255,255,.03)}
+.rrow.sel{background:linear-gradient(90deg,rgba(180,138,255,.14),transparent);
+  box-shadow:inset 2px 0 0 var(--violet)}
+.rrow.sel.ok{background:linear-gradient(90deg,rgba(108,243,154,.13),transparent);
+  box-shadow:inset 2px 0 0 var(--phos)}
+.rface{width:24px;height:24px;flex:0 0 auto;border:1px solid #000;border-radius:2px;
+  object-fit:cover;background:linear-gradient(180deg,#2c3639,#151b1d);
+  display:grid;place-items:center;font-size:11px;color:var(--engrave)}
+.rmain{flex:1 1 auto;min-width:0}
+.rname{font-size:11.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rsub{font-size:9px;letter-spacing:.10em;color:var(--engrave-dim);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rrtt{flex:0 0 auto;font-size:9.5px;color:var(--engrave-dim);font-variant-numeric:tabular-nums}
+.rempty{padding:10px 8px;font-size:10px;color:var(--engrave-dim);text-align:center}
+
+/* ルームの札 */
+.roomplate{border:1px solid #000;border-radius:2px;padding:10px 11px;margin-bottom:14px;
+  background:repeating-linear-gradient(135deg,#101a15 0 11px,#0c1411 11px 22px);
+  box-shadow:inset 0 2px 7px rgba(0,0,0,.7)}
+.roomplate.off{background:linear-gradient(180deg,#0d1112,#131a1b)}
+.rp-top{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.rp-top span{font-size:9px;letter-spacing:.2em;text-transform:uppercase;color:var(--engrave-dim)}
+.rp-top b{margin-left:auto;font-size:10px;letter-spacing:.14em;color:var(--phos)}
+.rp-id{font-size:9.5px;color:var(--engrave);word-break:break-all;line-height:1.45;margin-bottom:9px}
+.rp-id.dim{color:var(--engrave-dim)}
+
+/* About */
+.about-h{font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--engrave);
+  margin:14px 0 6px;padding-bottom:4px;border-bottom:1px solid var(--groove);
+  box-shadow:0 1px 0 rgba(255,255,255,.04)}
+.about-h:first-child{margin-top:0}
+.about-h.warn{color:var(--amber)}
+.about-p{font-size:10.5px;line-height:1.7;color:var(--engrave);margin:0 0 8px}
+.about-l{margin:0;padding-left:16px;font-size:10.5px;line-height:1.7;color:var(--engrave)}
+.about-l li{margin-bottom:6px}
+.about-l b{color:var(--text);font-weight:500}
+code{font-family:var(--mono);font-size:9.5px;color:var(--phos);
+  background:rgba(108,243,154,.07);padding:1px 4px;border-radius:2px}
+.digest{font-size:10px;line-height:1.6;word-break:break-all;color:var(--phos);
+  background:var(--groove);border:1px solid #000;border-radius:2px;padding:8px 10px;
+  box-shadow:inset 0 2px 5px rgba(0,0,0,.8)}
+.digest.bad{color:var(--fault)}
+.digest.dim{color:var(--engrave-dim)}
+
+/* 過去の記録 */
+.line.hist{opacity:.62}
+.line.hist .ts{color:#2a3532}
+.divider{display:flex;align-items:center;gap:10px;margin:10px 0 8px;
+  font-size:9px;letter-spacing:.24em;text-transform:uppercase;color:#3d4a47}
+.divider::before,.divider::after{content:"";flex:1 1 auto;height:1px;
+  background:linear-gradient(90deg,transparent,#26302e,transparent)}
+.usage{display:flex;justify-content:space-between;font-size:9.5px;color:var(--engrave-dim);
+  padding:5px 2px;border-top:1px solid var(--groove);box-shadow:0 -1px 0 rgba(255,255,255,.04);margin-top:8px}
+.usage b{color:var(--text)}
+
+/* 送信先の表示 */
+.target{display:flex;align-items:center;gap:7px;padding:5px 14px;font-size:9.5px;
+  letter-spacing:.08em;color:var(--engrave-dim);border-top:1px solid var(--groove);
+  box-shadow:0 -1px 0 rgba(255,255,255,.04)}
+.target b{color:var(--phos);letter-spacing:.1em}
+.target b.multi{color:var(--violet)}
+
+@media (max-width:1220px){
+  .bays{grid-template-columns:340px minmax(0,1fr)}
+  .bay-r{grid-template-rows:none;grid-template-columns:1fr 1fr 1fr;max-height:250px}
+}
+@media (max-width:860px){
+  .bays{grid-template-columns:minmax(0,1fr)}
+  .bay-r{grid-template-columns:1fr;max-height:none}
+}
+</style>
+</head>
+<body>
+<div class="scan" aria-hidden="true"></div>
+<div class="lightbox" id="lightbox"><img id="lightboxImg" alt=""></div>
+
+<div class="vault" id="vaultScreen">
+  <div class="vbox">
+    <div class="brand">WEBRTC MESH<small>END-TO-END ENCRYPTED P2P CHAT</small></div>
+    <h1 class="vtitle" id="vTitle">LOCKED</h1>
+    <p class="vsub" id="vSub">…</p>
+    <label class="lbl" for="vPass">パスフレーズ</label>
+    <input class="fld" type="password" id="vPass" autocomplete="current-password" spellcheck="false">
+    <div id="vConfirmWrap" style="display:none;margin-top:12px">
+      <label class="lbl" for="vPass2">確認のためもう一度</label>
+      <input class="fld" type="password" id="vPass2" autocomplete="new-password" spellcheck="false">
+      <div class="tumblers" id="vTumblers"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="vmeta"><span>強度</span><span id="vBits">0 bit</span></div>
+    </div>
+    <p class="vmsg" id="vMsg"></p>
+    <button class="btn go" id="vGo" style="margin-top:4px">ロック解除</button>
+    <button class="btn sm" id="vReset" style="width:100%;margin-top:8px;display:none">保存データを削除して作り直す</button>
+    <p class="vnote" id="vNote"></p>
+  </div>
+</div>
+
+<div class="rig">
+  <header class="nameplate">
+    <div class="brand">WEBRTC MESH<small>END-TO-END ENCRYPTED P2P CHAT</small></div>
+    <div class="plate-sub" id="plateSub">WebRTC DATA CHANNEL / NOSTR SIGNALLING / DOUBLE RATCHET</div>
+    <div class="plate-right">
+      <div class="pwr"><span class="lamp g"></span>PWR</div>
+      <div class="pwr"><span class="lamp" id="lampNet"></span>NET</div>
+      <div class="pwr"><span class="lamp" id="lampSec"></span>SEC</div>
+      <div class="pwr"><span class="lamp" id="lampLink"></span>LINK</div>
+    </div>
+  </header>
+
+  <div class="bays">
+    <!-- ══ 左 ══ -->
+    <section class="panel bay-l">
+      <h2>Connection <em id="modeTag">LOCKED</em></h2>
+      <div class="pbody">
+
+        <div class="dossier" id="selfDossier" data-acc="steel">
+          <div class="dsr-banner"></div>
+          <div class="dsr-body">
+            <div class="dsr-face"><b>—</b></div>
+            <div class="dsr-name" id="idCs">—</div>
+            <div class="dsr-serial" id="idFp">#------</div>
+            <div class="dsr-status"></div>
+            <div class="dsr-bio" style="display:none"></div>
+            <div class="dsr-npub" id="idNpub">—</div>
+          </div>
+        </div>
+
+        <!-- ルーム -->
+        <div class="roomplate off" id="roomPlate">
+          <div class="rp-top"><span>Room</span><b id="roomState">未参加</b></div>
+          <div class="rp-id dim" id="roomId">ルームに参加すると、参加者全員と直接接続します（最大6人）。</div>
+          <div class="row" id="roomOut">
+            <button class="btn go sm" id="btnRoomNew" style="flex:1">ルーム作成</button>
+            <button class="btn sm" id="btnRoomJoin" style="flex:1">ルームに参加</button>
+          </div>
+          <div class="row" id="roomIn" style="display:none">
+            <button class="btn sm" id="btnRoomInvite" style="flex:1">招待をコピー</button>
+            <button class="btn cut sm" id="btnRoomLeave" style="flex:1">退出</button>
+          </div>
+          <input class="fld" id="roomKeyIn" style="display:none;margin-top:8px"
+                 placeholder="wmecroom1... または招待リンク" autocomplete="off" spellcheck="false">
+        </div>
+
+        <div class="hail" id="hail">
+          <h3>■ 着信</h3>
+          <p><b id="hailFp">#------</b> <span id="hailCs"></span> から接続要求</p>
+          <div class="row">
+            <button class="btn go sm" id="hailOk" style="flex:1">応答</button>
+            <button class="btn cut sm" id="hailNo" style="flex:1">拒否</button>
+          </div>
+        </div>
+
+        <!-- 選択中の相手 -->
+        <div class="dossier" id="peerDossier" data-acc="steel" style="display:none">
+          <div class="dsr-banner"></div>
+          <div class="dsr-body">
+            <div class="dsr-face"><b>—</b></div>
+            <div class="dsr-name">—</div>
+            <div class="dsr-serial">#------</div>
+            <div class="dsr-status"></div>
+            <div class="dsr-bio" style="display:none"></div>
+          </div>
+          <div class="stamp" id="peerStamp" style="display:none">照合済 VERIFIED</div>
+        </div>
+
+        <div class="keyplate" id="keyplate">
+          <div class="kp-head"><span>Safety Number</span><b id="kpState">未照合</b></div>
+          <div class="sngrid" id="snGrid"></div>
+          <p class="kp-note">この60桁は二人の鍵だけで決まります。電話や対面など<b>この接続以外</b>の手段で読み合わせてください。照合は相手ごとに行います。</p>
+          <div class="row">
+            <button class="btn vio sm" id="btnVerify" style="flex:1">照合した</button>
+            <button class="btn sm" id="btnUnverify" style="flex:1">取消</button>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn cut sm" id="btnDrop" style="flex:1">切断</button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <label class="lbl" for="callsign">表示名</label>
+          <input class="fld" id="callsign" maxlength="16" placeholder="表示名" autocomplete="off" spellcheck="false">
+        </div>
+
+        <details class="diag" id="profDetails" style="margin-top:0;border-top:0;box-shadow:none;padding-top:0">
+          <summary>プロフィール</summary>
+          <div class="in">
+            <div class="stack">
+              <label class="lbl" for="pfStatus">状態</label>
+              <input class="fld" id="pfStatus" maxlength="64" placeholder=" / 待機中" autocomplete="off">
+            </div>
+            <div class="stack">
+              <label class="lbl" for="pfBio">自己紹介</label>
+              <textarea class="fld" id="pfBio" rows="3" maxlength="400"
+                        style="font-size:11.5px;word-break:normal" placeholder="—"></textarea>
+            </div>
+            <div class="stack"><span class="lbl">配色</span><div class="accs" id="accRow"></div></div>
+            <div class="row">
+              <button class="btn sm" id="btnAvatar" style="flex:1">アイコン</button>
+              <button class="btn sm" id="btnBanner" style="flex:1">バナー</button>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button class="btn sm" id="btnAvatarClr" style="flex:1">アイコンを削除</button>
+              <button class="btn sm" id="btnBannerClr" style="flex:1">バナーを削除</button>
+            </div>
+            <input type="file" id="pfFile" accept="image/*" hidden>
+            <p class="hint">アイコンは96×96、バナーは560×140に縮小されます。接続した相手にのみ送信されます。</p>
+          </div>
+        </details>
+
+        <div class="stack">
+          <span class="lbl">招待</span>
+          <div class="row">
+            <button class="btn sm" id="btnInvite" style="flex:1">招待リンクをコピー</button>
+            <button class="btn sm" id="btnNpub" style="flex:1">npubをコピー</button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <label class="lbl" for="dial">個別に接続</label>
+          <input class="fld" id="dial" placeholder="npub1... または招待リンク" autocomplete="off" spellcheck="false">
+          <div class="row" style="margin-top:8px"><button class="btn go" id="btnDial">接続</button></div>
+        </div>
+
+        <div class="stack"><button class="btn sm" id="btnLock" style="width:100%">ロック</button></div>
+
+        <details class="diag">
+          <summary>ファイル転送</summary>
+          <div class="in">
+            <label class="chk"><input type="checkbox" id="optAutoAccept" checked> 照合済みの相手からは自動受信</label>
+            <label class="chk"><input type="checkbox" id="optThumb" checked> 画像・動画の先行プレビューを送る</label>
+            <div style="margin-top:10px">
+              <label class="lbl" for="optMaxMb">受信上限 (MB)</label>
+              <input class="fld" id="optMaxMb" type="number" min="1" max="1024" value="128">
+            </div>
+            <p class="hint">ルームでは全員に同じファイルを送るため、上り帯域は人数分必要です。</p>
+          </div>
+        </details>
+
+        <details class="diag" id="aboutBox">
+          <summary>About</summary>
+          <div class="in">
+            <p class="about-h">概要</p>
+            <p class="about-p">メッセージとファイルをブラウザ同士で直接やり取りします。中継サーバーは使いません。接続の確立に必要な情報のやり取りだけ、公開されているリレーを経由します。</p>
+
+            <p class="about-h">暗号化</p>
+            <ul class="about-l">
+              <li>本文とファイルは相手ごとに別の鍵で暗号化します。参加者全員で共有する鍵はありません。</li>
+              <li>鍵はメッセージごとに更新し、往復のたびに一時鍵から作り直します（Double Ratchet）。現在の鍵が漏れても、それ以前のメッセージは復号できません。</li>
+              <li>リレーを通るのは接続時のシグナリングだけで、その内容も暗号化しています。</li>
+              <li>端末に保存する履歴も暗号化します。ロック中は復号できません。</li>
+              <li>Safety Number を別の手段で照合すると、中間者攻撃を検出できます。</li>
+            </ul>
+
+            <p class="about-h warn">制約</p>
+            <ul class="about-l">
+              <li>P2P通信では接続経路を決めるためにお互いのIPアドレスを交換するため、接続相手にIPアドレスが伝わります。TURNサーバーを経由すれば隠せますが、TURNは全通信を中継するので負荷が高く、無償で公開されているものはありません。</li>
+              <li>配信元のサーバーが改ざんされた場合、鍵を盗むコードを仕込んだものが配布される可能性があります。下のハッシュを公開値と比較するか、ファイルを保存して <code>file://</code> で開いてください。</li>
+              <li>ブラウザ拡張機能はページのメモリを読めます。気になる場合は拡張機能のないプロファイルで開いてください。</li>
+              <li>受け取った側が内容をどう扱うかは制御できません。スクリーンショットも防げません。</li>
+              <li>NATの種類によっては接続できません（対称型NATなど）。TURNを使わないためで、テザリングや別回線で回避できる場合があります。</li>
+              <li>相手がオフラインのときは送信できません。メッセージはどこにも保存されず、後から届くこともありません。</li>
+              <li>第三者による監査は受けていません。用途によっては Signal など監査を受けた実装を使ってください。</li>
+            </ul>
+
+            <p class="about-h">ページのハッシュ</p>
+            <p class="about-p">下のボタンを押すと、いま表示しているページ自体の SHA-256 を計算します。リポジトリの README に記載されている値と一致するか確認してください。</p>
+            <div class="digest" id="selfDigest">未確認</div>
+            <div class="row" style="margin-top:8px">
+              <button class="btn sm" id="btnDigest" style="flex:1">計算する</button>
+              <button class="btn sm" id="btnDigestFile" style="flex:1">ファイルから</button>
+            </div>
+            <input type="file" id="digestFile" hidden>
+            <p class="hint">ページを保存して <code>file://</code> で使う場合は、保存したファイルを「ファイルから」で指定してください。</p>
+
+            <p class="about-h">はじめに</p>
+            <ul class="about-l">
+              <li>パスフレーズを設定すると鍵が生成されます。パスフレーズと鍵は復元できません。</li>
+              <li>1対1なら招待リンクを相手に渡します。3人以上ならルームを作成して招待を配ります。</li>
+              <li>接続したら Safety Number を電話や対面など別の手段で読み合わせ、一致したら「照合した」を押します。</li>
+              <li>秘密鍵（nsec）は Identity から書き出せます。</li>
+            </ul>
+
+            <div class="usage"><span>版</span><b id="verTag">—</b></div>
+          </div>
+        </details>
+
+        <details class="diag">
+          <summary>履歴</summary>
+          <div class="in">
+            <label class="chk"><input type="checkbox" id="optHist" checked> 履歴を端末に保存する</label>
+            <label class="chk"><input type="checkbox" id="optHistMedia" checked> 画像や動画の本体も保存する</label>
+            <div style="margin-top:10px">
+              <label class="lbl" for="optHistDays">保存日数</label>
+              <input class="fld" id="optHistDays" type="number" min="1" max="3650" value="90">
+            </div>
+            <div class="usage"><span>使用量</span><b id="histUsage">—</b></div>
+            <div class="row" style="margin-top:10px">
+              <button class="btn sm" id="btnHistConv" style="flex:1">この会話を削除</button>
+              <button class="btn cut sm" id="btnHistAll" style="flex:1">すべて削除</button>
+            </div>
+            <p class="hint">IndexedDB に AES-256-GCM で暗号化して保存します。会話の識別子も鍵つきハッシュなので、ロック中は誰との会話かも分かりません。</p>
+          </div>
+        </details>
+
+        <details class="diag">
+          <summary>既知の相手</summary>
+          <div class="in"><div class="peerlist" id="peerList"></div>
+            <button class="btn sm" id="btnPeerClear" style="width:100%">記録を消去</button></div>
+        </details>
+
+        <details class="diag">
+          <summary>リレー</summary>
+          <div class="in">
+            <textarea class="fld" id="relayList" rows="5" spellcheck="false"></textarea>
+            <div class="row" style="margin-top:8px">
+              <button class="btn sm" id="btnRelayApply" style="flex:1">適用</button>
+              <button class="btn sm" id="btnRelayReset" style="flex:1">既定に戻す</button>
+            </div>
+            <p class="hint">接続時のシグナリングにのみ使用します。</p>
+          </div>
+        </details>
+
+        <details class="diag">
+          <summary>Identity / 鍵</summary>
+          <div class="in">
+            <div class="row">
+              <button class="btn sm" id="btnKeyOut" style="flex:1">秘密鍵を書き出し</button>
+              <button class="btn sm" id="btnKeyNew" style="flex:1">鍵を再生成</button>
+            </div>
+            <div style="margin-top:8px">
+              <label class="lbl" for="keyIn">秘密鍵を読み込み (nsec / hex)</label>
+              <input class="fld" id="keyIn" placeholder="nsec1..." autocomplete="off" spellcheck="false">
+              <button class="btn sm" id="btnKeyIn" style="width:100%;margin-top:8px">読み込む</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="diag">
+          <summary>手動接続（フォールバック）</summary>
+          <div class="in">
+            <p class="hint" style="margin-top:0">リレーが使えない場合に、接続コードを手動で交換します。</p>
+            <div class="row" style="margin-top:8px">
+              <button class="btn sm" id="btnMOffer" style="flex:1">符号生成</button>
+              <button class="btn sm" id="btnMAccept" style="flex:1">符号を受理</button>
+            </div>
+            <textarea class="fld" id="mCode" rows="4" style="margin-top:8px" placeholder="符号"></textarea>
+          </div>
+        </details>
+
+        <details class="diag">
+          <summary>Diagnostics</summary>
+          <div class="in">
+            <button class="btn sm" id="btnLoop" style="width:100%">ループバック自己診断</button>
+            <button class="btn sm" id="btnCrypto" style="width:100%;margin-top:8px">暗号部 自己検査</button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ══ 中央 ══ -->
+    <section class="panel bay-c" id="bayC">
+      <h2>Traffic <em id="peerTag">NO PEER</em></h2>
+      <div class="log" id="log" role="log" aria-live="polite"></div>
+      <div class="target" id="targetBar"><span>宛先</span><b id="targetName">—</b></div>
+      <div class="composer">
+        <button class="btn sm" id="btnAttach" style="height:42px" disabled>添付</button>
+        <input type="file" id="fileIn" multiple hidden>
+        <textarea class="fld" id="input" placeholder="未接続" disabled rows="1"></textarea>
+        <button class="btn go" id="btnSend" disabled>送信</button>
+      </div>
+    </section>
+
+    <!-- ══ 右 ══ -->
+    <div class="bay-r">
+      <section class="panel" style="flex:0 0 auto">
+        <h2>Members <em id="memberTag">0</em></h2>
+        <div class="pbody" style="padding:5px 7px;max-height:210px">
+          <div class="roster" id="roster"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Instruments <em id="instTag">—</em></h2>
+        <div class="pbody">
+          <div class="meter">
+            <svg viewBox="0 0 200 104" aria-label="往復遅延計">
+              <defs>
+                <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#1b2325"/><stop offset="100%" stop-color="#0d1112"/></linearGradient>
+                <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#fff" stop-opacity=".07"/>
+                  <stop offset="55%" stop-color="#fff" stop-opacity="0"/></linearGradient>
+              </defs>
+              <rect width="200" height="104" fill="url(#face)"/>
+              <path d="M32 84 A 72 72 0 0 1 104 16" fill="none" stroke="#2f7a4d" stroke-width="4"/>
+              <path d="M104 16 A 72 72 0 0 1 148 32" fill="none" stroke="#8a6320" stroke-width="4"/>
+              <path d="M148 32 A 72 72 0 0 1 172 84" fill="none" stroke="#7a2a24" stroke-width="4"/>
+              <g id="ticks" stroke="#54635f" stroke-width="1.4"></g>
+              <text x="30" y="99" fill="#4b5a56" font-size="8" font-family="monospace">0</text>
+              <text x="94" y="99" fill="#4b5a56" font-size="8" font-family="monospace">150</text>
+              <text x="160" y="99" fill="#4b5a56" font-size="8" font-family="monospace">400+</text>
+              <text x="100" y="72" fill="#4b5a56" font-size="7.5" font-family="monospace"
+                    text-anchor="middle" letter-spacing="1.6">ROUND TRIP ms</text>
+              <g class="needle" id="needle">
+                <line x1="100" y1="88" x2="100" y2="26" stroke="#ff8a4a" stroke-width="2.2" stroke-linecap="round"/>
+                <line x1="100" y1="88" x2="100" y2="95" stroke="#ff8a4a" stroke-width="3"/>
+              </g>
+              <circle cx="100" cy="88" r="5" fill="#2a3336" stroke="#000"/>
+              <circle cx="100" cy="88" r="1.8" fill="#556360"/>
+              <rect width="200" height="104" fill="url(#glass)" pointer-events="none"/>
+            </svg>
+            <div class="meter-read"><span>RTT</span><b id="rttVal">---</b><span>ms</span></div>
+          </div>
+
+          <span class="lbl">ICE State</span>
+          <div class="lampcol" id="iceCol">
+            <div data-k="new"><span class="lamp"></span>NEW</div>
+            <div data-k="checking"><span class="lamp"></span>CHECKING</div>
+            <div data-k="connected"><span class="lamp"></span>CONNECTED</div>
+            <div data-k="completed"><span class="lamp"></span>COMPLETED</div>
+            <div data-k="disconnected"><span class="lamp"></span>DISCONNECTED</div>
+            <div data-k="failed"><span class="lamp"></span>FAILED</div>
+          </div>
+
+          <span class="lbl">Telemetry</span>
+          <div class="gauges">
+            <div>PATH     <b id="gPath">---</b></div>
+            <div>REMOTE   <b id="gRemote">---</b></div>
+            <div>DTLS     <b id="gDtls">---</b></div>
+            <div>CHANNEL  <b id="gDc">CLOSED</b></div>
+            <div>SESSION  <b id="gSess">---</b></div>
+            <div>PEER KEY <b id="gTrust">---</b></div>
+            <div>RATCHET  <b id="gRatchet">---</b></div>
+            <div>MESSAGES <b id="gFrames">0 / 0</b></div>
+            <div>BUFFER   <b id="gBuf">0 B</b></div>
+            <div>TX       <b id="gTx">0 B</b></div>
+            <div>RX       <b id="gRx">0 B</b></div>
+            <div>UPTIME   <b id="gUp">--:--</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" style="flex:0 0 auto">
+        <h2>Relays <em id="relayTag">0/0</em></h2>
+        <div class="pbody" style="padding:8px 10px;max-height:150px">
+          <div class="relays" id="relayPanel"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="caution">
+    <b>注意</b>
+    <span>P2P通信の性質上、接続相手にはIPアドレスが伝わります。その他の制約は左の About を参照してください。</span>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ════════ §0 ユーティリティ ════════ */
+const $ = s => document.querySelector(s);
+const esc = t => String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2,"0");
+const hhmmss = d => pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds());
+const nowSec = () => Math.floor(Date.now()/1000);
+const ENC = new TextEncoder(), DEC = new TextDecoder();
+const enc = s => ENC.encode(s);
+function fmtBytes(n){
+  if(n<1024) return n+" B";
+  if(n<1048576) return (n/1024).toFixed(1)+" KB";
+  if(n<1073741824) return (n/1048576).toFixed(2)+" MB";
+  return (n/1073741824).toFixed(2)+" GB";
+}
+function concat(...arrs){
+  let n=0; for(const a of arrs) n+=a.length;
+  const o=new Uint8Array(n); let i=0;
+  for(const a of arrs){ o.set(a,i); i+=a.length; }
+  return o;
+}
+const bytesToHex = u => Array.from(u,b=>b.toString(16).padStart(2,"0")).join("");
+function hexToBytes(h){
+  h=String(h).trim();
+  if(!/^[0-9a-fA-F]*$/.test(h)||h.length%2) throw new Error("hexが不正です");
+  const o=new Uint8Array(h.length/2);
+  for(let i=0;i<o.length;i++) o[i]=parseInt(h.substr(i*2,2),16);
+  return o;
+}
+const b64u = {
+  enc(u8){ let s="",CH=0x8000;
+    for(let i=0;i<u8.length;i+=CH) s+=String.fromCharCode.apply(null,u8.subarray(i,i+CH));
+    return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,""); },
+  dec(str){ str=String(str).replace(/-/g,"+").replace(/_/g,"/");
+    while(str.length%4) str+="=";
+    const bin=atob(str), u8=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++) u8[i]=bin.charCodeAt(i);
+    return u8; }
+};
+const u32 = n => new Uint8Array([(n>>>24)&255,(n>>>16)&255,(n>>>8)&255,n&255]);
+const rd32 = (u,o) => ((u[o]<<24)|(u[o+1]<<16)|(u[o+2]<<8)|u[o+3])>>>0;
+
+/* ════════ §1 secp256k1 / BIP-340 / ECDH ════════ */
+const CURVE_P = 2n**256n - 2n**32n - 977n;
+const CURVE_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+const G = { x:0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n,
+            y:0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8n, z:1n };
+const INF = { x:0n, y:1n, z:0n };
+const mod = (a,m=CURVE_P) => { const r=a%m; return r>=0n ? r : r+m; };
+function invert(a,m=CURVE_P){
+  if(a===0n) throw new Error("inverse of zero");
+  let lm=1n,hm=0n,low=mod(a,m),high=m;
+  while(low>1n){ const r=high/low,nm=hm-lm*r,nn=high-low*r; hm=lm; lm=nm; high=low; low=nn; }
+  return mod(lm,m);
+}
+function modPow(b,e,m=CURVE_P){
+  let r=1n; b=mod(b,m);
+  while(e>0n){ if(e&1n) r=mod(r*b,m); b=mod(b*b,m); e>>=1n; }
+  return r;
+}
+function jDouble(p){
+  const {x,y,z}=p;
+  if(z===0n||y===0n) return INF;
+  const A=mod(x*x),B=mod(y*y),Cc=mod(B*B);
+  const D=mod(2n*(mod(mod(x+B)*mod(x+B))-A-Cc));
+  const E=mod(3n*A),F=mod(E*E);
+  const X3=mod(F-2n*D);
+  return { x:X3, y:mod(E*(D-X3)-8n*Cc), z:mod(2n*y*z) };
+}
+function jAdd(p,q){
+  if(p.z===0n) return q;
+  if(q.z===0n) return p;
+  const Z1=mod(p.z*p.z),Z2=mod(q.z*q.z);
+  const U1=mod(p.x*Z2),U2=mod(q.x*Z1);
+  const S1=mod(mod(p.y*q.z)*Z2),S2=mod(mod(q.y*p.z)*Z1);
+  if(U1===U2) return S1===S2 ? jDouble(p) : INF;
+  const H=mod(U2-U1),I=mod(mod(2n*H)*mod(2n*H)),J=mod(H*I);
+  const r=mod(2n*(S2-S1)),V=mod(U1*I);
+  const X3=mod(r*r-J-2n*V);
+  return { x:X3, y:mod(r*(V-X3)-2n*S1*J),
+           z:mod((mod(mod(p.z+q.z)*mod(p.z+q.z))-Z1-Z2)*H) };
+}
+function jMul(k,p){
+  let r=INF,a=p; k=mod(k,CURVE_N);
+  while(k>0n){ if(k&1n) r=jAdd(r,a); a=jDouble(a); k>>=1n; }
+  return r;
+}
+function toAffine(p){
+  if(p.z===0n) return null;
+  const zi=invert(p.z),zi2=mod(zi*zi),zi3=mod(zi2*zi);
+  return { x:mod(p.x*zi2), y:mod(p.y*zi3) };
+}
+function liftX(x){
+  if(x<=0n||x>=CURVE_P) return null;
+  const c=mod(x*x*x+7n), y=modPow(c,(CURVE_P+1n)/4n);
+  if(mod(y*y)!==c) return null;
+  return { x, y:(y&1n)===0n ? y : CURVE_P-y };
+}
+const bytesToBig = u8 => { let r=0n; for(const b of u8) r=(r<<8n)|BigInt(b); return r; };
+function bigToBytes(v,len=32){
+  const o=new Uint8Array(len);
+  for(let i=len-1;i>=0;i--){ o[i]=Number(v&255n); v>>=8n; }
+  return o;
+}
+const sha256 = async u8 => new Uint8Array(await crypto.subtle.digest("SHA-256",u8));
+const _tags = new Map();
+async function taggedHash(tag,...msgs){
+  let t=_tags.get(tag);
+  if(!t){ t=await sha256(enc(tag)); _tags.set(tag,t); }
+  return sha256(concat(t,t,...msgs));
+}
+function pubFromPriv(priv){
+  const d=bytesToBig(priv);
+  if(d<=0n||d>=CURVE_N) throw new Error("秘密鍵が範囲外です");
+  return bigToBytes(toAffine(jMul(d,G)).x);
+}
+async function schnorrSign(msg32,priv32,aux32){
+  const d0=bytesToBig(priv32);
+  if(d0<=0n||d0>=CURVE_N) throw new Error("秘密鍵が範囲外です");
+  const Pt=toAffine(jMul(d0,G));
+  const d=(Pt.y&1n)===0n ? d0 : CURVE_N-d0;
+  const aux=aux32||crypto.getRandomValues(new Uint8Array(32));
+  const t=bigToBytes(d ^ bytesToBig(await taggedHash("BIP0340/aux",aux)));
+  const px=bigToBytes(Pt.x);
+  const k0=mod(bytesToBig(await taggedHash("BIP0340/nonce",t,px,msg32)),CURVE_N);
+  if(k0===0n) throw new Error("nonce is zero");
+  const R=toAffine(jMul(k0,G));
+  const k=(R.y&1n)===0n ? k0 : CURVE_N-k0;
+  const rx=bigToBytes(R.x);
+  const e=mod(bytesToBig(await taggedHash("BIP0340/challenge",rx,px,msg32)),CURVE_N);
+  return concat(rx,bigToBytes(mod(k+e*d,CURVE_N)));
+}
+async function schnorrVerify(sig64,msg32,pubx32){
+  try{
+    const Pt=liftX(bytesToBig(pubx32));
+    if(!Pt) return false;
+    const r=bytesToBig(sig64.slice(0,32)),s=bytesToBig(sig64.slice(32,64));
+    if(r>=CURVE_P||s>=CURVE_N) return false;
+    const e=mod(bytesToBig(await taggedHash("BIP0340/challenge",sig64.slice(0,32),pubx32,msg32)),CURVE_N);
+    const Ra=toAffine(jAdd(jMul(s,G),jMul(CURVE_N-e,{x:Pt.x,y:Pt.y,z:1n})));
+    return !!Ra && (Ra.y&1n)===0n && Ra.x===r;
+  }catch{ return false; }
+}
+function ecdhX(priv32,pubx32){
+  const Q=liftX(bytesToBig(pubx32));
+  if(!Q) throw new Error("相手の公開鍵が不正です");
+  const S=toAffine(jMul(bytesToBig(priv32),{x:Q.x,y:Q.y,z:1n}));
+  if(!S) throw new Error("ECDHが縮退しました");
+  return bigToBytes(S.x);
+}
+function newKeypair(){
+  let k;
+  do{ k=crypto.getRandomValues(new Uint8Array(32)); }
+  while(bytesToBig(k)===0n||bytesToBig(k)>=CURVE_N);
+  return { priv:k, pub:pubFromPriv(k) };
+}
+
+/* ---- bech32 ---- */
+const BCS="qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function bPolymod(v){
+  const GEN=[0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3];
+  let chk=1;
+  for(const x of v){ const b=chk>>25; chk=((chk&0x1ffffff)<<5)^x;
+    for(let i=0;i<5;i++) if((b>>i)&1) chk^=GEN[i]; }
+  return chk;
+}
+function bExpand(h){
+  const r=[];
+  for(let i=0;i<h.length;i++) r.push(h.charCodeAt(i)>>5);
+  r.push(0);
+  for(let i=0;i<h.length;i++) r.push(h.charCodeAt(i)&31);
+  return r;
+}
+function convBits(data,from,to,padOut){
+  let acc=0,bits=0; const out=[],maxv=(1<<to)-1;
+  for(const v of data){
+    if(v<0||v>>from) return null;
+    acc=(acc<<from)|v; bits+=from;
+    while(bits>=to){ bits-=to; out.push((acc>>bits)&maxv); }
+  }
+  if(padOut){ if(bits) out.push((acc<<(to-bits))&maxv); }
+  else if(bits>=from||((acc<<(to-bits))&maxv)) return null;
+  return out;
+}
+function bech32Encode(hrp,bytes){
+  const data=convBits(Array.from(bytes),8,5,true);
+  const chk=bPolymod(bExpand(hrp).concat(data,[0,0,0,0,0,0]))^1;
+  const cs=[]; for(let i=0;i<6;i++) cs.push((chk>>(5*(5-i)))&31);
+  return hrp+"1"+data.concat(cs).map(d=>BCS[d]).join("");
+}
+function bech32Decode(str){
+  str=String(str).trim().toLowerCase();
+  const pos=str.lastIndexOf("1");
+  if(pos<1||pos+7>str.length) return null;
+  const hrp=str.slice(0,pos),data=[];
+  for(const ch of str.slice(pos+1)){ const i=BCS.indexOf(ch); if(i<0) return null; data.push(i); }
+  if(bPolymod(bExpand(hrp).concat(data))!==1) return null;
+  const bytes=convBits(data.slice(0,-6),5,8,false);
+  return bytes ? {hrp,bytes:new Uint8Array(bytes)} : null;
+}
+
+/* ---- Safety Number ---- */
+async function snDigits(pubBytes){
+  const k=await crypto.subtle.importKey("raw",pubBytes,"PBKDF2",false,["deriveBits"]);
+  const b=new Uint8Array(await crypto.subtle.deriveBits(
+    {name:"PBKDF2",salt:enc("wmec/sn/v1"),iterations:5200,hash:"SHA-256"},k,240));
+  const out=[];
+  for(let i=0;i<6;i++){
+    let v=0n; for(let j=0;j<5;j++) v=(v<<8n)|BigInt(b[i*5+j]);
+    out.push(String(v%100000n).padStart(5,"0"));
+  }
+  return out;
+}
+async function safetyNumber(aHex,bHex){
+  const [lo,hi]= aHex<bHex ? [aHex,bHex] : [bHex,aHex];
+  return (await snDigits(hexToBytes(lo))).concat(await snDigits(hexToBytes(hi)));
+}
+async function hkdfBits(ikm,salt,info,len){
+  const base=await crypto.subtle.importKey("raw",ikm,"HKDF",false,["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits(
+    {name:"HKDF",hash:"SHA-256",salt,info:enc(info)},base,len*8));
+}
+const aesKey = raw => crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["encrypt","decrypt"]);
+/* ════════ §2 保存 ════════ */
+const store=(()=>{
+  let ok=true; const mem=new Map();
+  try{ localStorage.setItem("__t","1"); localStorage.removeItem("__t"); }catch{ ok=false; }
+  return { ok,
+    get(k){ try{ return ok?localStorage.getItem(k):(mem.get(k)??null); }catch{ return mem.get(k)??null; } },
+    set(k,v){ try{ ok?localStorage.setItem(k,v):mem.set(k,v); }catch{ mem.set(k,v); } },
+    del(k){ try{ ok?localStorage.removeItem(k):mem.delete(k); }catch{ mem.delete(k); } } };
+})();
+
+/* ════════ §3 ログ ════════ */
+const logEl=$("#log");
+function atBottom(){ return logEl.scrollHeight-logEl.scrollTop-logEl.clientHeight<60; }
+function logLine(kind,who,node,cls){
+  const near=atBottom();
+  const el=document.createElement("div");
+  el.className="line "+kind+(cls?" "+cls:"");
+  const ts=document.createElement("span"); ts.className="ts"; ts.textContent=hhmmss(new Date());
+  const wh=document.createElement("span"); wh.className="who"; wh.textContent=who;
+  const ms=document.createElement("span"); ms.className="msg";
+  if(typeof node==="string") ms.textContent=node; else ms.appendChild(node);
+  el.append(ts,wh,ms);
+  logEl.appendChild(el);
+  if(near) logEl.scrollTop=logEl.scrollHeight;
+  while(logEl.children.length>500) logEl.removeChild(logEl.firstChild);
+  return ms;
+}
+function divider(text){
+  const near=atBottom();
+  const d=document.createElement("div");
+  d.className="divider"; d.textContent=text;
+  logEl.appendChild(d);
+  if(near) logEl.scrollTop=logEl.scrollHeight;
+}
+const sys  = m => logLine("sys","*SYSTEM",m);
+const fail = m => logLine("err","!FAULT",m);
+const net  = m => logLine("net","~RELAY",m);
+const secl = m => logLine("sec","#CRYPTO",m);
+
+/* ════════ §4 保存データ ════════ */
+const VAULT_KEY="wmec.vault", ITER=600000;
+const Vault = {
+  key:null, salt:null, iter:ITER, data:{ sk:"", cs:"", peers:{} },
+  exists(){ return !!store.get(VAULT_KEY); },
+  async deriveKey(pass,salt,iter){
+    const base=await crypto.subtle.importKey("raw",enc(pass),"PBKDF2",false,["deriveKey"]);
+    return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:iter,hash:"SHA-256"},
+      base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  },
+  async create(pass){
+    this.salt=crypto.getRandomValues(new Uint8Array(16)); this.iter=ITER;
+    this.key=await this.deriveKey(pass,this.salt,this.iter);
+    const kp=newKeypair();
+    this.data={ sk:bytesToHex(kp.priv), cs:"", peers:{}, profile:emptyProfile(), profiles:{},
+                hk:bytesToHex(crypto.getRandomValues(new Uint8Array(32))) };
+    await this.save();
+    return kp.priv;
+  },
+  async unlock(pass){
+    const rec=JSON.parse(store.get(VAULT_KEY));
+    this.salt=b64u.dec(rec.salt); this.iter=rec.iter||ITER;
+    const k=await this.deriveKey(pass,this.salt,this.iter);
+    const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b64u.dec(rec.iv)},k,b64u.dec(rec.ct));
+    this.key=k; this.data=JSON.parse(DEC.decode(pt));
+    if(!this.data.peers) this.data.peers={};
+    if(!this.data.profiles) this.data.profiles={};
+    if(!this.data.profile) this.data.profile=emptyProfile();
+    if(!this.data.hk) this.data.hk=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    return hexToBytes(this.data.sk);
+  },
+  async save(){
+    if(!this.key) return;
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},this.key,
+      enc(JSON.stringify(this.data))));
+    store.set(VAULT_KEY,JSON.stringify({v:1,iter:this.iter,
+      salt:b64u.enc(this.salt),iv:b64u.enc(iv),ct:b64u.enc(ct)}));
+  },
+  lock(){ this.key=null; this.data={sk:"",cs:"",peers:{},profile:emptyProfile(),profiles:{}}; }
+};
+/* 入力のたびに走るので保存はデバウンスする */
+let _saveT=null;
+function saveSoon(){ clearTimeout(_saveT); _saveT=setTimeout(()=>Vault.save().catch(()=>{}),500); }
+
+/* ════════ §4b 記録（端末内でも暗号化したまま置く）════════
+   鍵は保存データ内の32バイト。ロック時にメモリから消すため、履歴は復号できなくなる。
+   会話の識別子は鍵つきハッシュなので、索引からは相手が分からない。       */
+const HIST={
+  db:null, key:null, mac:null, conv:null, loaded:new Set(), ready:false,
+  DB:"wmec", CAP:2000, MEDIA_CAP:8*1048576,
+  on(){ const e=$("#optHist"); return this.ready && (!e||e.checked); },
+  media(){ const e=$("#optHistMedia"); return !e||e.checked; },
+  days(){ return Math.max(1,Math.min(3650,parseInt(($("#optHistDays")||{}).value||"90",10))); },
+
+  async open(raw32){
+    try{
+      this.key=await crypto.subtle.importKey("raw",raw32,{name:"AES-GCM"},false,["encrypt","decrypt"]);
+      this.mac=await crypto.subtle.importKey("raw",raw32,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+      this.db=await new Promise((res,rej)=>{
+        const r=indexedDB.open(this.DB,1);
+        r.onupgradeneeded=()=>{
+          const db=r.result;
+          if(!db.objectStoreNames.contains("msgs")){
+            const m=db.createObjectStore("msgs",{keyPath:"id",autoIncrement:true});
+            m.createIndex("convTs",["conv","ts"]); m.createIndex("ts","ts");
+          }
+          if(!db.objectStoreNames.contains("blobs")){
+            const b=db.createObjectStore("blobs",{keyPath:"id"});
+            b.createIndex("conv","conv"); b.createIndex("ts","ts");
+          }
+        };
+        r.onsuccess=()=>res(r.result);
+        r.onerror=()=>rej(r.error||new Error("IndexedDBを開けません"));
+      });
+      this.ready=true;
+      await this.purgeOld();
+      this.usage();
+      return true;
+    }catch(e){ this.ready=false; net("履歴を読み込めませんでした: "+e.message); return false; }
+  },
+  close(){
+    try{ if(this.db) this.db.close(); }catch{}
+    this.db=null; this.key=null; this.mac=null; this.conv=null;
+    this.loaded=new Set(); this.ready=false;
+    const u=$("#histUsage"); if(u) u.textContent="—";
+  },
+  async convId(tag){
+    return bytesToHex(new Uint8Array(await crypto.subtle.sign("HMAC",this.mac,enc("conv:"+tag)))).slice(0,32);
+  },
+  tx(store,mode){ return this.db.transaction(store,mode).objectStore(store); },
+  async seal(obj){
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    return { iv, ct:new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},this.key,
+      enc(JSON.stringify(obj)))) };
+  },
+  async unseal(r){
+    return JSON.parse(DEC.decode(await crypto.subtle.decrypt(
+      {name:"AES-GCM",iv:r.iv},this.key,r.ct)));
+  },
+  async put(conv,obj){
+    if(!this.on()||!conv) return;
+    try{
+      const s=await this.seal(obj);
+      const st=this.tx("msgs","readwrite");
+      st.add({ conv, ts:Date.now(), iv:s.iv, ct:s.ct });
+    }catch(e){ net("履歴の保存に失敗: "+e.message); }
+  },
+  async putBlob(conv,bytes,mime){
+    if(!this.on()||!this.media()||!conv) return null;
+    if(bytes.length>this.MEDIA_CAP) return null;
+    try{
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},this.key,bytes));
+      const id=bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
+      this.tx("blobs","readwrite").put({ id, conv, ts:Date.now(), iv, ct, mime });
+      return id;
+    }catch(e){ net("メディアの保存に失敗: "+e.message); return null; }
+  },
+  getBlob(id){
+    return new Promise((res,rej)=>{
+      const r=this.tx("blobs","readonly").get(id);
+      r.onsuccess=async()=>{
+        const v=r.result;
+        if(!v) return res(null);
+        try{ res(new Uint8Array(await crypto.subtle.decrypt(
+          {name:"AES-GCM",iv:v.iv},this.key,v.ct))); }catch{ res(null); }
+      };
+      r.onerror=()=>rej(r.error);
+    });
+  },
+  list(conv,limit){
+    return new Promise((res,rej)=>{
+      const idx=this.tx("msgs","readonly").index("convTs");
+      const range=IDBKeyRange.bound([conv,0],[conv,Number.MAX_SAFE_INTEGER]);
+      const out=[];
+      const cur=idx.openCursor(range,"prev");
+      cur.onsuccess=e=>{
+        const c=e.target.result;
+        if(!c||out.length>=limit){ res(out.reverse()); return; }
+        out.push(c.value); c.continue();
+      };
+      cur.onerror=()=>rej(cur.error);
+    });
+  },
+  purgeOld(){
+    const cut=Date.now()-this.days()*86400000;
+    return new Promise(res=>{
+      let gone=0;
+      const step=(store,next)=>{
+        const cur=this.tx(store,"readwrite").index("ts").openCursor(IDBKeyRange.upperBound(cut));
+        cur.onsuccess=e=>{ const c=e.target.result;
+          if(!c){ next(); return; }
+          c.delete(); gone++; c.continue(); };
+        cur.onerror=()=>next();
+      };
+      step("msgs",()=>step("blobs",()=>{ if(gone) net("期限切れの履歴を "+gone+" 件消しました。"); res(); }));
+    });
+  },
+  clearConv(conv){
+    return new Promise(res=>{
+      const step=(store,idxName,range,next)=>{
+        const cur=this.tx(store,"readwrite").index(idxName).openCursor(range);
+        cur.onsuccess=e=>{ const c=e.target.result; if(!c){ next(); return; } c.delete(); c.continue(); };
+        cur.onerror=()=>next();
+      };
+      step("msgs","convTs",IDBKeyRange.bound([conv,0],[conv,Number.MAX_SAFE_INTEGER]),
+        ()=>step("blobs","conv",IDBKeyRange.only(conv),()=>res()));
+    });
+  },
+  clearAll(){
+    return new Promise(res=>{
+      const t=this.db.transaction(["msgs","blobs"],"readwrite");
+      t.objectStore("msgs").clear(); t.objectStore("blobs").clear();
+      t.oncomplete=()=>res(); t.onerror=()=>res();
+    });
+  },
+  async usage(){
+    const u=$("#histUsage"); if(!u) return;
+    try{
+      const e=await navigator.storage.estimate();
+      u.textContent=fmtBytes(e.usage||0)+(e.quota?" / "+fmtBytes(e.quota):"");
+    }catch{ u.textContent="—"; }
+  }
+};
+/* 会話の単位: ルームにいればルームごと、いなければ相手ごと */
+async function convForLink(L){
+  if(!HIST.on()) return null;
+  if(ROOM.joined&&ROOM.id) return HIST.convId("room:"+bytesToHex(ROOM.id));
+  return L ? HIST.convId("peer:"+L.peer) : null;
+}
+async function convsOutgoing(){
+  if(!HIST.on()) return [];
+  if(ROOM.joined&&ROOM.id) return [await HIST.convId("room:"+bytesToHex(ROOM.id))];
+  const out=[];
+  for(const L of LINKS.values()) if(L.sec.ready) out.push(await HIST.convId("peer:"+L.peer));
+  return out;
+}
+async function loadHistory(conv,label){
+  if(!HIST.on()||!conv||HIST.loaded.has(conv)) return;
+  HIST.loaded.add(conv); HIST.conv=conv;
+  let rows=[];
+  try{ rows=await HIST.list(conv,200); }catch{ return; }
+  if(!rows.length) return;
+  divider("過去の記録 — "+label+" — "+rows.length+"件");
+  for(const r of rows){
+    let o; try{ o=await HIST.unseal(r); }catch{ continue; }
+    if(o.k==="m"){ logLine(o.d==="tx"?"tx":"rx",o.who,String(o.b).slice(0,4000),"hist"); }
+    else if(o.k==="f"){
+      const el=makeCard(o.d==="tx"?"out":"in",o.n,o.sz,o.who,"hist");
+      finishCard(el,true,o.d==="tx"?"送信済み":"受信済み");
+      if(o.bid){
+        try{
+          const b=await HIST.getBlob(o.bid);
+          if(b) renderMedia(el,new Blob([b],{type:o.mt}),o.n,o.mt);
+          else el.stat.textContent="受信済み（本体は失効）";
+        }catch{}
+      } else el.stat.textContent+="（本体は未保存）";
+    }
+  }
+  divider("ここから今回");
+  logEl.scrollTop=logEl.scrollHeight;
+}
+
+/* ════════ §5 身元 ════════ */
+const ID={ priv:null, pub:null, pubHex:"", npub:"", fp:"", cs:"" };
+const fingerprint = hex => "#"+String(hex).slice(0,6).toUpperCase();
+function adoptKey(priv){
+  ID.priv=priv; ID.pub=pubFromPriv(priv);
+  ID.pubHex=bytesToHex(ID.pub);
+  ID.npub=bech32Encode("npub",ID.pub);
+  ID.fp=fingerprint(ID.pubHex);
+  Vault.data.sk=bytesToHex(priv);
+  paintId();
+}
+const ACCENTS=[["phos","#6cf39a"],["amber","#ffb44a"],["ice","#5ad8ff"],
+               ["violet","#b48aff"],["rust","#ff7a5a"],["steel","#9fb3ad"]];
+const ACC_KEYS=ACCENTS.map(a=>a[0]);
+const PCAP={ n:32, s:64, b:400, av:16384, bn:28672 };
+const PROFILE_KEEP=20;
+const emptyProfile = () => ({n:"",s:"",b:"",c:"steel",av:"",bn:""});
+const profCanon = p => JSON.stringify([p.n||"",p.s||"",p.b||"",p.c||"",p.av||"",p.bn||""]);
+const profVersion = async p => bytesToHex(await sha256(enc(profCanon(p)))).slice(0,16);
+/* 画像は相手の申告MIMEを使わず、必ずJPEGとして組み立てる */
+const jpegURL = b64 => "data:image/jpeg;base64,"+String(b64).replace(/-/g,"+").replace(/_/g,"/");
+
+function profSanitize(raw){
+  if(!raw||typeof raw!=="object") return null;
+  const str = v => typeof v==="string" ? v : "";
+  const b64ok = (v,cap) => typeof v==="string" && v.length<=cap && /^[A-Za-z0-9\-_]*$/.test(v);
+  const p={
+    n: str(raw.n).replace(/[\r\n\t]/g," ").slice(0,PCAP.n).trim(),
+    s: str(raw.s).replace(/[\r\n\t]/g," ").slice(0,PCAP.s).trim(),
+    b: str(raw.b).replace(/\r/g,"").slice(0,PCAP.b),
+    c: ACC_KEYS.includes(raw.c) ? raw.c : "steel",
+    av:"", bn:""
+  };
+  if(b64ok(raw.av,PCAP.av)) p.av=raw.av;
+  if(b64ok(raw.bn,PCAP.bn)) p.bn=raw.bn;
+  return p;
+}
+function prof(){
+  if(!Vault.data.profile) Vault.data.profile=emptyProfile();
+  return Vault.data.profile;
+}
+function myProfile(){
+  const p=prof();
+  return { n:ID.cs||"", s:p.s||"", b:p.b||"", c:p.c||"steel", av:p.av||"", bn:p.bn||"" };
+}
+function trimProfiles(){
+  const es=Object.entries(Vault.data.profiles||{});
+  if(es.length<=PROFILE_KEEP) return;
+  es.sort((a,b)=>(b[1].t||0)-(a[1].t||0));
+  Vault.data.profiles=Object.fromEntries(es.slice(0,PROFILE_KEEP));
+}
+/* 中央を切り抜いて指定寸法のJPEGにする。上限に収まるまで品質を落とす */
+async function coverJPEG(file,W,H,maxChars){
+  const bmp=await createImageBitmap(file);
+  const sc=Math.max(W/bmp.width,H/bmp.height);
+  const sw=Math.min(bmp.width,W/sc), sh=Math.min(bmp.height,H/sc);
+  const c=document.createElement("canvas"); c.width=W; c.height=H;
+  const ctx=c.getContext("2d");
+  ctx.fillStyle="#0d1213"; ctx.fillRect(0,0,W,H);
+  ctx.drawImage(bmp,(bmp.width-sw)/2,(bmp.height-sh)/2,sw,sh,0,0,W,H);
+  bmp.close();
+  for(const q of [0.72,0.60,0.48,0.36,0.26]){
+    const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",q));
+    if(!blob) break;
+    const b=b64u.enc(new Uint8Array(await blob.arrayBuffer()));
+    if(b.length<=maxChars) return b;
+  }
+  return null;
+}
+function paintDossier(root,p,serial,npub){
+  root.dataset.acc = p.c || "steel";
+  const ban=root.querySelector(".dsr-banner");
+  if(p.bn){ ban.classList.add("img"); ban.style.backgroundImage="url("+jpegURL(p.bn)+")"; }
+  else { ban.classList.remove("img"); ban.style.backgroundImage=""; }
+  const face=root.querySelector(".dsr-face");
+  face.textContent="";
+  if(p.av){ const im=new Image(); im.src=jpegURL(p.av); im.alt=""; face.appendChild(im); }
+  else { const b=document.createElement("b");
+         b.textContent=((p.n||"").trim().slice(0,1)||"?").toUpperCase(); face.appendChild(b); }
+  root.querySelector(".dsr-name").textContent = p.n || "(表示名未設定)";
+  root.querySelector(".dsr-serial").textContent = serial || "#------";
+  const st=root.querySelector(".dsr-status");
+  st.textContent=p.s||""; st.style.display=p.s?"":"none";
+  const bio=root.querySelector(".dsr-bio");
+  bio.textContent=p.b||""; bio.style.display=p.b?"":"none";
+  const np=root.querySelector(".dsr-npub");
+  if(np) np.textContent = npub || "—";
+}
+function paintId(){
+  paintDossier($("#selfDossier"), myProfile(), ID.fp||"#------", ID.npub||"—");
+}
+async function profileChanged(){
+  saveSoon(); paintId();
+  const v=await profVersion(myProfile());
+  for(const L of LINKS.values()) if(L.sec.ready) sendCtl(L,{t:"pu",v}).catch(()=>{});
+}
+
+/* 合図の封（相手の身元鍵とのECDH） */
+const keyCache=new Map();
+async function sigKey(peerHex){
+  if(keyCache.has(peerHex)) return keyCache.get(peerHex);
+  const shared=ecdhX(ID.priv,hexToBytes(peerHex));
+  const salt=await sha256(enc(ID.pubHex<peerHex ? ID.pubHex+peerHex : peerHex+ID.pubHex));
+  const base=await crypto.subtle.importKey("raw",shared,"HKDF",false,["deriveKey"]);
+  const k=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt,info:enc("wmec/sig/v1")},
+    base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  keyCache.set(peerHex,k); return k;
+}
+async function sealTo(peerHex,obj){
+  const key=await sigKey(peerHex);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},key,enc(JSON.stringify(obj))));
+  return b64u.enc(concat(iv,ct));
+}
+async function openFrom(peerHex,content){
+  const raw=b64u.dec(content), key=await sigKey(peerHex);
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12)},key,raw.slice(12));
+  return JSON.parse(DEC.decode(pt));
+}
+
+/* ════════ §6 リレーとルーム ════════ */
+const KIND_SIG=20001, KIND_ROOM=20002;
+const SUB_SIG="cl-sig", SUB_ROOM="cl-room";
+const EPOCH_SEC=900, PRESENCE_EVERY=30000, PRESENCE_STALE=110;
+const MAX_LINKS=5;
+const DEFAULT_RELAYS=["wss://relay.damus.io","wss://nos.lol","wss://relay.nostr.band",
+                      "wss://relay.primal.net","wss://nostr.mom"];
+
+class Relay{
+  constructor(url,mgr){ this.url=url; this.mgr=mgr; this.ws=null;
+    this.state="idle"; this.sent=0; this.rej=0; this.got=0; this.tries=0; this.timer=null; }
+  get host(){ try{ return new URL(this.url).host; }catch{ return this.url; } }
+  connect(){
+    if(this.ws) try{ this.ws.close(); }catch{}
+    this.state="connecting"; paintRelays();
+    let ws; try{ ws=new WebSocket(this.url); }catch{ this.state="error"; paintRelays(); return; }
+    this.ws=ws;
+    ws.onopen=()=>{ this.state="open"; this.tries=0; net(this.host+" 接続"); this.mgr.onOpen(this); paintRelays(); };
+    ws.onclose=()=>{ if(this.state!=="closed"){ this.state="down"; this.schedule(); } paintRelays(); };
+    ws.onerror=()=>{ this.state="error"; paintRelays(); };
+    ws.onmessage=e=>{ this.got++; this.mgr.onMessage(this,e.data); };
+  }
+  schedule(){ clearTimeout(this.timer);
+    this.timer=setTimeout(()=>this.connect(),Math.min(30000,1500*Math.pow(1.7,this.tries++))); }
+  send(a){ if(this.ws&&this.ws.readyState===1){ this.ws.send(JSON.stringify(a)); return true; } return false; }
+  close(){ this.state="closed"; clearTimeout(this.timer); if(this.ws) try{ this.ws.close(); }catch{} }
+}
+const Net={
+  relays:[], seen:new Set(),
+  start(urls){ this.stop(); this.relays=urls.map(u=>new Relay(u,this));
+    this.relays.forEach(r=>r.connect()); paintRelays(); },
+  stop(){ this.relays.forEach(r=>r.close()); this.relays=[]; paintRelays(); },
+  get up(){ return this.relays.filter(r=>r.state==="open").length; },
+  onOpen(r){
+    if(ID.pubHex) r.send(["REQ",SUB_SIG,{kinds:[KIND_SIG],"#p":[ID.pubHex],since:nowSec()-20}]);
+    if(ROOM.tags.length) r.send(["REQ",SUB_ROOM,{kinds:[KIND_ROOM],"#d":ROOM.tags,since:nowSec()-PRESENCE_STALE}]);
+  },
+  resub(){ this.relays.forEach(r=>{ if(r.state==="open") this.onOpen(r); }); },
+  resubRoom(){
+    for(const r of this.relays){
+      if(r.state!=="open") continue;
+      r.send(["CLOSE",SUB_ROOM]);
+      if(ROOM.tags.length) r.send(["REQ",SUB_ROOM,{kinds:[KIND_ROOM],"#d":ROOM.tags,since:nowSec()-PRESENCE_STALE}]);
+    }
+  },
+  async onMessage(r,data){
+    let m; try{ m=JSON.parse(data); }catch{ return; }
+    if(!Array.isArray(m)) return;
+    if(m[0]==="EVENT"){
+      const ev=m[2];
+      if(!ev||this.seen.has(ev.id)) return;
+      this.seen.add(ev.id);
+      if(this.seen.size>4000) this.seen=new Set([...this.seen].slice(-2000));
+      if(!(await verifyEvent(ev))){ net("署名が不正なイベントを破棄 ("+r.host+")"); return; }
+      if(ev.kind===KIND_SIG) onSignal(ev).catch(()=>{});
+      else if(ev.kind===KIND_ROOM) onPresence(ev).catch(()=>{});
+    } else if(m[0]==="OK"){
+      if(m[2]===false){ r.rej++; net(r.host+" 拒否: "+(m[3]||"理由不明")); }
+      paintRelays();
+    } else if(m[0]==="NOTICE"){ net(r.host+": "+String(m[1]).slice(0,120)); }
+    else if(m[0]==="CLOSED"){ net(r.host+" 購読終了: "+String(m[2]||"").slice(0,120)); }
+  },
+  publish(ev){ let n=0;
+    for(const r of this.relays) if(r.send(["EVENT",ev])){ r.sent++; n++; }
+    paintRelays(); return n; }
+};
+async function verifyEvent(ev){
+  try{
+    if(typeof ev.id!=="string"||typeof ev.sig!=="string"||typeof ev.pubkey!=="string") return false;
+    if(ev.id.length!==64||ev.sig.length!==128||ev.pubkey.length!==64) return false;
+    const idb=await sha256(enc(JSON.stringify([0,ev.pubkey,ev.created_at,ev.kind,ev.tags,ev.content])));
+    if(bytesToHex(idb)!==ev.id) return false;
+    return await schnorrVerify(hexToBytes(ev.sig),idb,hexToBytes(ev.pubkey));
+  }catch{ return false; }
+}
+async function signEvent(kind,tags,content){
+  const ev={ pubkey:ID.pubHex, created_at:nowSec(), kind, tags, content };
+  const idb=await sha256(enc(JSON.stringify([0,ev.pubkey,ev.created_at,ev.kind,ev.tags,ev.content])));
+  ev.id=bytesToHex(idb);
+  ev.sig=bytesToHex(await schnorrSign(idb,ID.priv));
+  return ev;
+}
+async function signalTo(peerHex,obj){
+  const n=Net.publish(await signEvent(KIND_SIG,[["p",peerHex]],await sealTo(peerHex,obj)));
+  if(!n) fail("リレーに接続できていません。");
+  return n;
+}
+
+/* ---- ルーム ---- */
+const ROOM={ id:null, key:null, tags:[], epoch:0, timer:null, sweep:null,
+             seen:new Map(), joined:false };
+const roomEpoch = () => Math.floor(nowSec()/EPOCH_SEC);
+const roomTag = async e =>
+  bytesToHex(await sha256(concat(enc("wmec/room/tag/v1"),ROOM.id,enc("|"+e)))).slice(0,64);
+async function roomTags(){
+  const e=roomEpoch();
+  return [await roomTag(e-1), await roomTag(e), await roomTag(e+1)];
+}
+async function roomDeriveKey(rid){
+  const base=await crypto.subtle.importKey("raw",rid,"HKDF",false,["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    {name:"HKDF",hash:"SHA-256",salt:await sha256(enc("wmec/room/v1")),info:enc("presence")},
+    base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+}
+async function joinRoom(rid){
+  if(ROOM.joined) leaveRoom(false);
+  ROOM.id=rid; ROOM.key=await roomDeriveKey(rid);
+  ROOM.epoch=roomEpoch(); ROOM.tags=await roomTags();
+  ROOM.seen=new Map(); ROOM.joined=true;
+  Net.resubRoom();
+  await announce();
+  ROOM.timer=setInterval(()=>announce().catch(()=>{}),PRESENCE_EVERY);
+  ROOM.sweep=setInterval(maintain,5000);
+  paintRoom();
+  if(HIST.on()){
+    const c=await HIST.convId("room:"+bytesToHex(ROOM.id));
+    loadHistory(c,"このルーム").catch(()=>{});
+  }
+  sys("ルームに参加しました。参加者を検索中。");
+}
+function leaveRoom(notify){
+  clearInterval(ROOM.timer); clearInterval(ROOM.sweep);
+  ROOM.timer=ROOM.sweep=null;
+  const had=ROOM.joined;
+  ROOM.joined=false; ROOM.id=null; ROOM.key=null; ROOM.tags=[]; ROOM.seen=new Map();
+  for(const r of Net.relays) if(r.state==="open") r.send(["CLOSE",SUB_ROOM]);
+  for(const L of [...LINKS.values()]) if(!L.manualDirect) dropLink(L,true,null);
+  paintRoom(); paintRoster();
+  if(had&&notify) sys("退出しました。ルーム内の接続を切断しました。");
+}
+async function announce(){
+  if(!ROOM.joined||!Net.up) return;
+  const e=roomEpoch();
+  if(e!==ROOM.epoch){ ROOM.epoch=e; ROOM.tags=await roomTags(); Net.resubRoom(); }
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const body=JSON.stringify({v:1,pub:ID.pubHex,cs:ID.cs,t:nowSec()});
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},ROOM.key,enc(body)));
+  Net.publish(await signEvent(KIND_ROOM,[["d",await roomTag(e)]],b64u.enc(concat(iv,ct))));
+}
+async function onPresence(ev){
+  if(!ROOM.joined||ev.pubkey===ID.pubHex) return;
+  let body;
+  try{
+    const raw=b64u.dec(ev.content);
+    body=JSON.parse(DEC.decode(await crypto.subtle.decrypt(
+      {name:"AES-GCM",iv:raw.slice(0,12)},ROOM.key,raw.slice(12))));
+  }catch{ return; }                       /* 別のルームのもの */
+  if(body.v!==1||body.pub!==ev.pubkey) return;
+  const fresh=!ROOM.seen.has(ev.pubkey);
+  ROOM.seen.set(ev.pubkey,{t:nowSec(),cs:String(body.cs||"").slice(0,16),since:Date.now()});
+  if(fresh){
+    sys("参加者を検出: "+fingerprint(ev.pubkey)+(body.cs?" ("+body.cs+")":""));
+    setTimeout(()=>announce().catch(()=>{}),300+Math.random()*1500);  /* 相手にも早く見つけてもらう */
+  }
+  paintRoster();
+  maintain();
+}
+/* 辞書順が小さい側から接続する。20秒待って繋がらなければ逆側も試す */
+function maintain(){
+  if(!ROOM.joined) return;
+  const t=nowSec();
+  for(const [pub,rec] of [...ROOM.seen]) if(t-rec.t>PRESENCE_STALE) ROOM.seen.delete(pub);
+  for(const [pub,rec] of ROOM.seen){
+    if(LINKS.has(pub)) continue;
+    if(LINKS.size>=MAX_LINKS) continue;
+    const mine = ID.pubHex<pub;
+    const waited = Date.now()-rec.since;
+    if(mine || waited>20000){
+      rec.since=Date.now();
+      dial(pub,true).catch(()=>{});
+    }
+  }
+  paintRoster();
+}
+
+async function hmac256(key,data){
+  const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC",k,data));
+}
+/* 鎖鍵を1段進め、[次の鎖鍵, 1通鍵] を返す */
+const kdfCK = async ck => [await hmac256(ck,new Uint8Array([2])),
+                           await hmac256(ck,new Uint8Array([1]))];
+/* 根鍵とDH出力から [新しい根鍵, 鎖鍵] を作る */
+async function kdfRK(rk,dh){
+  const o=await hkdfBits(dh,rk,"wmec/ratchet/root",64);
+  return [o.slice(0,32),o.slice(32,64)];
+}
+async function mkExpand(mk){
+  const o=await hkdfBits(mk,new Uint8Array(32),"wmec/ratchet/msg",44);
+  return { key:await aesKey(o.slice(0,32)), nonce:o.slice(32,44) };
+}
+const msgHeader = (dhPub,pn,nn) => concat(new Uint8Array([F_MSG]),dhPub,u32(pn),u32(nn));
+
+/* ════════ §8 接続ごとのラチェット ════════
+   本文 0x03 : [1B 版][32B ラチェット公開鍵][4B 前鎖長][4B 連番][AES-GCM(1通鍵)]
+   チャンク 0x04 : [1B 版][8B 転送ID][4B 連番][AES-GCM(転送鍵)]                    */
+const F_MSG=0x03, F_CHUNK=0x04, HDR_MSG=41, HDR_CHUNK=13;
+const MAX_SKIP=256, MAX_STORE=2000;
+const kxDigest = (idPub,ephPub) => sha256(concat(enc("wmec/kx/v1"),idPub,ephPub));
+
+function newSec(){
+  return { ready:false, eph:null, meA:false, timer:null,
+           DHs:null, DHr:null, RK:null, CKs:null, CKr:null,
+           Ns:0, Nr:0, PN:0, gen:0, sent:0, recv:0,
+           skipped:new Map(), outQ:[] };
+}
+async function deriveSession(sec,peerIdPub,peerEphPub){
+  const meA = ID.pubHex < bytesToHex(peerIdPub);
+  const t1=ecdhX(sec.eph.priv,peerEphPub);
+  const t2=meA ? ecdhX(ID.priv,peerEphPub)     : ecdhX(sec.eph.priv,peerIdPub);
+  const t3=meA ? ecdhX(sec.eph.priv,peerIdPub) : ecdhX(ID.priv,peerEphPub);
+  const ids = meA ? concat(ID.pub,peerIdPub) : concat(peerIdPub,ID.pub);
+  const eph = bytesToHex(sec.eph.pub)<bytesToHex(peerEphPub)
+    ? concat(sec.eph.pub,peerEphPub) : concat(peerEphPub,sec.eph.pub);
+  const salt=await sha256(concat(ids,eph));
+  const SK=await hkdfBits(concat(t1,t2,t3),salt,"wmec/session/v2",32);
+  sec.Ns=0; sec.Nr=0; sec.PN=0; sec.meA=meA;
+  if(meA){
+    sec.DHs=newKeypair(); sec.DHr=peerEphPub.slice();
+    const [rk,cks]=await kdfRK(SK,ecdhX(sec.DHs.priv,sec.DHr));
+    sec.RK=rk; sec.CKs=cks; sec.CKr=null; sec.gen=1;
+    SK.fill(0);
+  } else {
+    sec.DHs=sec.eph; sec.DHr=null; sec.RK=SK; sec.CKs=null; sec.CKr=null; sec.gen=0;
+  }
+}
+async function skipTo(sec,until){
+  if(!sec.CKr) return;
+  if(until-sec.Nr>MAX_SKIP) throw new Error("欠落が多すぎます ("+(until-sec.Nr)+"通)");
+  while(sec.Nr<until){
+    const [nck,mk]=await kdfCK(sec.CKr); sec.CKr=nck;
+    sec.skipped.set(bytesToHex(sec.DHr)+":"+sec.Nr,mk);
+    sec.Nr++;
+    if(sec.skipped.size>MAX_STORE) sec.skipped.delete(sec.skipped.keys().next().value);
+  }
+}
+async function dhRatchet(sec,dhPub,pn){
+  await skipTo(sec,pn);
+  sec.PN=sec.Ns; sec.Ns=0; sec.Nr=0; sec.DHr=dhPub;
+  [sec.RK,sec.CKr]=await kdfRK(sec.RK,ecdhX(sec.DHs.priv,sec.DHr));
+  sec.DHs=newKeypair();
+  [sec.RK,sec.CKs]=await kdfRK(sec.RK,ecdhX(sec.DHs.priv,sec.DHr));
+  sec.gen++;
+}
+async function trySkipped(sec,hdr,ct){
+  const id=bytesToHex(hdr.subarray(1,33))+":"+rd32(hdr,37);
+  const mk=sec.skipped.get(id);
+  if(!mk) return null;
+  sec.skipped.delete(id);
+  const {key,nonce}=await mkExpand(mk);
+  return new Uint8Array(await crypto.subtle.decrypt(
+    {name:"AES-GCM",iv:nonce,additionalData:hdr},key,ct));
+}
+async function ratchetEncrypt(sec,plain){
+  const [nck,mk]=await kdfCK(sec.CKs); sec.CKs=nck;
+  const hdr=msgHeader(sec.DHs.pub,sec.PN,sec.Ns); sec.Ns++;
+  const {key,nonce}=await mkExpand(mk);
+  const ct=new Uint8Array(await crypto.subtle.encrypt(
+    {name:"AES-GCM",iv:nonce,additionalData:hdr},key,plain));
+  sec.sent++;
+  return concat(hdr,ct);
+}
+async function ratchetDecrypt(sec,frame){
+  if(frame.length<HDR_MSG+16) throw new Error("フレームが短すぎます");
+  const hdr=frame.subarray(0,HDR_MSG), ct=frame.subarray(HDR_MSG);
+  const dhPub=hdr.subarray(1,33), pn=rd32(hdr,33), nn=rd32(hdr,37);
+  const early=await trySkipped(sec,hdr,ct);
+  if(early){ sec.recv++; return early; }
+  if(!sec.DHr || bytesToHex(dhPub)!==bytesToHex(sec.DHr)) await dhRatchet(sec,dhPub.slice(),pn);
+  await skipTo(sec,nn);
+  const [nck,mk]=await kdfCK(sec.CKr); sec.CKr=nck; sec.Nr++;
+  const {key,nonce}=await mkExpand(mk);
+  const pt=new Uint8Array(await crypto.subtle.decrypt(
+    {name:"AES-GCM",iv:nonce,additionalData:hdr},key,ct));
+  sec.recv++;
+  return pt;
+}
+async function sendCtl(L,obj){
+  if(!L.sec.ready||!L.dc||L.dc.readyState!=="open") return false;
+  if(!L.sec.CKs){ L.sec.outQ.push(obj); return true; }
+  const f=await ratchetEncrypt(L.sec,enc(JSON.stringify(obj)));
+  L.dc.send(f.buffer); L.tx+=f.length;
+  return true;
+}
+async function flushOutQ(L){
+  if(!L.sec.CKs||!L.sec.outQ.length) return;
+  for(const o of L.sec.outQ.splice(0)) await sendCtl(L,o);
+}
+async function broadcast(obj){
+  let n=0;
+  for(const L of LINKS.values()) if(L.sec.ready){ if(await sendCtl(L,obj)) n++; }
+  return n;
+}
+async function sendChunk(L,xf,seq,data){
+  const hdr=concat(new Uint8Array([F_CHUNK]),xf.id8,u32(seq));
+  const ct=new Uint8Array(await crypto.subtle.encrypt(
+    {name:"AES-GCM",iv:concat(xf.pfx,u32(seq)),additionalData:hdr},xf.key,data));
+  const f=concat(hdr,ct);
+  L.dc.send(f.buffer); L.tx+=f.length;
+}
+async function openChunk(L,u){
+  if(u.length<HDR_CHUNK+16) throw new Error("チャンクが短すぎます");
+  const id=bytesToHex(u.subarray(1,9)), seq=rd32(u,9);
+  const rec=L.xf.in.get(id);
+  if(!rec||!rec.key) return null;
+  const pt=new Uint8Array(await crypto.subtle.decrypt(
+    {name:"AES-GCM",iv:concat(rec.pfx,u32(seq)),additionalData:u.subarray(0,HDR_CHUNK)},
+    rec.key,u.subarray(HDR_CHUNK)));
+  return {id,seq,data:pt};
+}
+
+/* ════════ §9 接続 ════════ */
+const ICE_SERVERS=[{urls:"stun:stun.l.google.com:19302"},
+                   {urls:"stun:stun1.l.google.com:19302"},
+                   {urls:"stun:stun.cloudflare.com:3478"}];
+const CHUNK=16384, HIGH_WATER=1048576, LOW_WATER=262144;
+const LINKS=new Map();
+let SELECTED=null, HAIL=null, POLL=null;
+
+function makeLink(peerHex){
+  const L={ peer:peerHex, cs:"", pc:null, dc:null, sid:"", role:null,
+            manual:false, manualDirect:false, remoteSet:false, pendingIce:[],
+            tx:0, rx:0, since:0, rtt:-1, path:"", remote:"", ice:"", dtls:"",
+            verified:false, sn:[], prof:null, pv:"",
+            sec:newSec(), xf:{out:new Map(),in:new Map()}, state:"new" };
+  LINKS.set(peerHex,L);
+  if(!SELECTED) SELECTED=peerHex;
+  paintRoster(); paintSelected();
+  return L;
+}
+function linkName(L){
+  return (L.prof&&L.prof.n)||L.cs||fingerprint(L.peer);
+}
+function newPC(L){
+  const pc=new RTCPeerConnection({iceServers:ICE_SERVERS});
+  pc.oniceconnectionstatechange=()=>{
+    L.ice=pc.iceConnectionState;
+    L.state = L.ice==="failed" ? "failed" : L.sec.ready ? "ready" : "connecting";
+    if(L.ice==="failed") fail(fingerprint(L.peer)+" 接続に失敗しました。NATの種類によっては接続できない場合があります。");
+    paintRoster(); if(SELECTED===L.peer) paintInstruments();
+  };
+  pc.onconnectionstatechange=()=>{
+    L.dtls=pc.connectionState;
+    if(pc.connectionState==="failed") dropLink(L,false,"接続が失敗しました");
+    if(SELECTED===L.peer) paintInstruments();
+  };
+  pc.onicecandidate=e=>{
+    if(e.candidate&&!L.manual) signalTo(L.peer,{v:1,s:L.sid,t:"ice",c:e.candidate.toJSON()});
+  };
+  return pc;
+}
+function wireDC(L,dc){
+  L.dc=dc; dc.binaryType="arraybuffer"; dc.bufferedAmountLowThreshold=LOW_WATER;
+  dc.onopen=async()=>{
+    L.since=Date.now(); L.state="connecting";
+    L.sec=newSec(); L.sec.eph=newKeypair();
+    const sig=await schnorrSign(await kxDigest(ID.pub,L.sec.eph.pub),ID.priv);
+    dc.send(JSON.stringify({t:"kx",v:1,id:ID.pubHex,eph:bytesToHex(L.sec.eph.pub),
+                            cs:ID.cs,pv:await profVersion(myProfile()),sig:bytesToHex(sig)}));
+    L.sec.timer=setTimeout(()=>{ if(!L.sec.ready) dropLink(L,true,"鍵交換が完了しませんでした"); },12000);
+    paintRoster();
+  };
+  dc.onclose=()=>dropLink(L,false,fingerprint(L.peer)+" が切断しました");
+  dc.onerror=e=>fail("チャネル異常: "+(e.error?e.error.message:"unknown"));
+  dc.onmessage=async e=>{
+    try{
+      if(typeof e.data==="string"){ L.rx+=e.data.length; await onKx(L,JSON.parse(e.data)); return; }
+      L.rx+=e.data.byteLength;
+      const u=new Uint8Array(e.data);
+      if(u[0]===F_MSG){
+        const pt=await ratchetDecrypt(L.sec,u);
+        await flushOutQ(L);
+        if(SELECTED===L.peer) paintInstruments();
+        await onMessage(L,JSON.parse(DEC.decode(pt)));
+      } else if(u[0]===F_CHUNK){
+        const c=await openChunk(L,u);
+        if(c) onChunk(L,c.id,c.seq,c.data);
+      } else throw new Error("未知のフレーム種別");
+    }catch(err){ fail("受信処理("+fingerprint(L.peer)+"): "+err.message); }
+  };
+}
+async function onKx(L,m){
+  if(m.t!=="kx"||L.sec.ready) return;
+  if(typeof m.id!=="string"||m.id.length!==64) throw new Error("鍵交換の形式が不正です");
+  if(typeof m.eph!=="string"||m.eph.length!==64) throw new Error("一時鍵の形式が不正です");
+  const idPub=hexToBytes(m.id), ephPub=hexToBytes(m.eph);
+  if(!(await schnorrVerify(hexToBytes(m.sig),await kxDigest(idPub,ephPub),idPub))){
+    dropLink(L,true,"鍵交換の署名が不正"); return;
+  }
+  if(!L.manual && m.id!==L.peer){
+    fail("警告: シグナリングで伝えられた鍵と接続相手の鍵が一致しません。中間者攻撃の可能性があります。");
+    dropLink(L,true,"鍵の不一致のため破棄しました"); return;
+  }
+  if(m.id===ID.pubHex){ dropLink(L,true,"自分自身との接続は無効です"); return; }
+  if(L.manual && m.id!==L.peer){                    /* 手動時は相手が名乗るまで鍵が不明 */
+    LINKS.delete(L.peer); L.peer=m.id; LINKS.set(m.id,L);
+    if(SELECTED&&!LINKS.has(SELECTED)) SELECTED=m.id;
+  }
+  L.cs=String(m.cs||"").slice(0,16)||"UNKNOWN";
+  await deriveSession(L.sec,idPub,ephPub);
+  L.sec.ready=true; clearTimeout(L.sec.timer);
+  L.state="ready";
+
+  L.sn=await safetyNumber(ID.pubHex,L.peer);
+  const rec=Vault.data.peers[L.peer];
+  L.verified=!!(rec&&rec.verified);
+  for(const [k,v] of Object.entries(Vault.data.peers)){
+    if(k!==L.peer&&v.verified&&v.cs&&L.cs&&v.cs===L.cs)
+      fail("警告: 表示名「"+L.cs+"」で照合済みの別の鍵 "+fingerprint(k)+" が記録されています。");
+  }
+  Vault.data.peers[L.peer]=Object.assign({verified:false,first:nowSec()},rec||{},
+                                         {cs:L.cs,last:nowSec()});
+  saveSoon(); paintPeers();
+
+  L.pv = typeof m.pv==="string" ? m.pv.slice(0,32) : "";
+  const cp=(Vault.data.profiles||{})[L.peer];
+  if(cp&&cp.pv&&cp.pv===L.pv&&cp.p) L.prof=profSanitize(cp.p)||Object.assign(emptyProfile(),{n:L.cs});
+  else { L.prof=Object.assign(emptyProfile(),{n:L.cs}); sendCtl(L,{t:"pq"}).catch(()=>{}); }
+
+  if(!ROOM.joined){
+    const c=await convForLink(L);
+    if(c) loadHistory(c,linkName(L)).catch(()=>{});
+  }
+  secl(fingerprint(L.peer)+" と鍵を確立"+(L.verified?"（照合済み）":"（未照合）"));
+  if(L.sec.meA) await sendCtl(L,{t:"rdy"});
+  enableComposer();
+  paintRoster(); paintSelected(); setSecLamp();
+  sys(linkName(L)+" と接続しました。");
+}
+
+/* ════════ §10 転送 ════════ */
+const MAX_SEND=512*1024*1024;
+const optAuto  = () => $("#optAutoAccept").checked;
+const optThumb = () => $("#optThumb").checked;
+const maxRecv  = () => Math.max(1,Math.min(1024,parseInt($("#optMaxMb").value||"128",10)))*1048576;
+
+function makeCard(dir,name,size,who,cls){
+  const box=document.createElement("div"); box.className="xfer";
+  box.innerHTML='<div class="xf-top"><span class="xf-name"></span><span class="xf-size">'+fmtBytes(size)+'</span></div>'+
+    '<div class="tape"><div class="fill"></div><div class="holes"></div></div>'+
+    '<div class="xf-bot"><span class="xf-stat">待機中</span></div>';
+  box.querySelector(".xf-name").textContent=name;
+  const el={ box, tape:box.querySelector(".tape"), fill:box.querySelector(".fill"),
+             stat:box.querySelector(".xf-stat"), bot:box.querySelector(".xf-bot") };
+  logLine("file",who,box,cls);
+  return el;
+}
+function cardBtn(el,label,cls,fn){
+  const b=document.createElement("button");
+  b.className="btn tiny "+(cls||""); b.textContent=label; b.onclick=fn;
+  el.bot.appendChild(b); return b;
+}
+function progress(el,done,total,t0,extra){
+  const pct=total?Math.min(100,done/total*100):0;
+  el.fill.style.width=pct.toFixed(1)+"%";
+  el.tape.classList.add("run");
+  const dt=(Date.now()-t0)/1000, rate=dt>0.3?done/dt:0, eta=rate>0?(total-done)/rate:0;
+  el.stat.textContent=pct.toFixed(0)+"%  "+fmtBytes(done)+"/"+fmtBytes(total)+
+    (rate?"  "+fmtBytes(rate)+"/s":"")+(eta>1&&pct<100?"  残り"+Math.ceil(eta)+"秒":"")+(extra?"  "+extra:"");
+}
+function finishCard(el,ok,text){
+  el.tape.classList.remove("run");
+  el.tape.classList.add(ok?"done":"bad");
+  if(!ok) el.fill.style.width="100%";
+  el.stat.className="xf-stat "+(ok?"ok":"bad");
+  el.stat.textContent=text;
+}
+async function makeThumb(file){
+  if(!optThumb()) return null;
+  try{
+    if(/^image\//.test(file.type)) return await thumbFromImage(file);
+    if(/^video\//.test(file.type)) return await thumbFromVideo(file);
+  }catch{}
+  return null;
+}
+async function thumbFromImage(file){
+  const bmp=await createImageBitmap(file);
+  const W=bmp.width,H=bmp.height,s=Math.min(1,300/Math.max(W,H));
+  const c=document.createElement("canvas");
+  c.width=Math.max(1,Math.round(W*s)); c.height=Math.max(1,Math.round(H*s));
+  c.getContext("2d").drawImage(bmp,0,0,c.width,c.height);
+  bmp.close();
+  const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",0.55));
+  if(!blob||blob.size>60000) return null;
+  return { d:b64u.enc(new Uint8Array(await blob.arrayBuffer())), w:W, h:H };
+}
+function thumbFromVideo(file){
+  return new Promise(resolve=>{
+    const url=URL.createObjectURL(file), v=document.createElement("video");
+    let done=false;
+    const bail=()=>{ if(done) return; done=true; URL.revokeObjectURL(url); resolve(null); };
+    const to=setTimeout(bail,4000);
+    v.preload="metadata"; v.muted=true; v.playsInline=true; v.src=url;
+    v.onloadeddata=()=>{ try{ v.currentTime=Math.min(0.2,(v.duration||1)/10); }catch{ bail(); } };
+    v.onseeked=async()=>{
+      if(done) return;
+      try{
+        const W=v.videoWidth,H=v.videoHeight;
+        if(!W||!H) return bail();
+        const s=Math.min(1,300/Math.max(W,H));
+        const c=document.createElement("canvas");
+        c.width=Math.round(W*s); c.height=Math.round(H*s);
+        c.getContext("2d").drawImage(v,0,0,c.width,c.height);
+        const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",0.55));
+        clearTimeout(to); done=true; URL.revokeObjectURL(url);
+        resolve(blob&&blob.size<=60000?{d:b64u.enc(new Uint8Array(await blob.arrayBuffer())),w:W,h:H}:null);
+      }catch{ bail(); }
+    };
+    v.onerror=bail;
+  });
+}
+/* 送信: 接続中の全員へ同じ物を配る。カードは1枚、進捗は合算 */
+async function offerFile(file){
+  const targets=[...LINKS.values()].filter(L=>L.sec.ready);
+  if(!targets.length){ fail("接続中の相手がいません。"); return; }
+  if(file.size>MAX_SEND){ fail("ファイルが大きすぎます（上限 "+fmtBytes(MAX_SEND)+"）。"); return; }
+  if(file.size===0){ fail("空のファイルは送れません。"); return; }
+  const n=Math.ceil(file.size/CHUNK);
+  const el=makeCard("out",file.name,file.size,ID.cs||"SELF");
+  const grp={ file, el, size:file.size, n, recips:targets.length,
+              parts:[], done:0, failed:0, t0:Date.now(), cancel:false };
+  el.stat.textContent="プレビュー作成中";
+  const thumb=await makeThumb(file);
+  el.stat.textContent=targets.length+"人の応答待ち";
+  cardBtn(el,"中止","cut",()=>{
+    grp.cancel=true;
+    for(const p of grp.parts){ p.cancel=true; sendCtl(p.L,{t:"fx",id:p.id}).catch(()=>{}); p.L.xf.out.delete(p.id); }
+    finishCard(el,false,"送信を中止しました");
+  });
+  for(const L of targets){
+    const id8=crypto.getRandomValues(new Uint8Array(8)), id=bytesToHex(id8);
+    const kraw=crypto.getRandomValues(new Uint8Array(32));
+    const pfx=crypto.getRandomValues(new Uint8Array(8));
+    const p={ grp, L, id, id8, key:await aesKey(kraw), pfx,
+              acked:0, sent:0, cancel:false, started:false };
+    grp.parts.push(p); L.xf.out.set(id,p);
+    await sendCtl(L,{ t:"fo", id, name:String(file.name).slice(0,160),
+      mime:String(file.type||"application/octet-stream").slice(0,80),
+      size:file.size, n, thumb, k:b64u.enc(kraw), np:b64u.enc(pfx) });
+    kraw.fill(0);
+  }
+  setTimeout(()=>{
+    if(!grp.cancel&&!grp.parts.some(p=>p.started)){
+      finishCard(el,false,"誰からも応答がありません");
+      for(const p of grp.parts) p.L.xf.out.delete(p.id);
+    }
+  },90000);
+}
+function groupProgress(grp){
+  const total=grp.size*grp.recips;
+  const done=grp.parts.reduce((a,p)=>a+p.acked,0);
+  progress(grp.el,done,total,grp.t0,grp.recips>1?(grp.done+"/"+grp.recips+"人完了"):"");
+  if(grp.done+grp.failed>=grp.recips){
+    if(grp.failed===0) finishCard(grp.el,true,grp.recips+"人へ送出完了 ✔");
+    else finishCard(grp.el,grp.done>0,grp.done+"人成功 / "+grp.failed+"人失敗");
+    if(grp.done>0&&!grp.saved){ grp.saved=true; saveSentFile(grp).catch(()=>{}); }
+  }
+}
+async function saveSentFile(grp){
+  const convs=await convsOutgoing();
+  if(!convs.length) return;
+  let bytes=null;
+  if(HIST.media()&&grp.size<=HIST.MEDIA_CAP){
+    try{ bytes=new Uint8Array(await grp.file.arrayBuffer()); }catch{}
+  }
+  for(const c of convs){
+    const bid = bytes ? await HIST.putBlob(c,bytes,grp.file.type||"application/octet-stream") : null;
+    HIST.put(c,{d:"tx",who:ID.cs||"SELF",k:"f",n:grp.file.name,
+                mt:grp.file.type||"application/octet-stream",sz:grp.size,bid});
+  }
+  HIST.usage();
+}
+function drain(dc){
+  if(dc.bufferedAmount<HIGH_WATER) return Promise.resolve();
+  return new Promise(res=>{
+    const on=()=>{ dc.removeEventListener("bufferedamountlow",on); res(); };
+    dc.addEventListener("bufferedamountlow",on);
+    setTimeout(on,4000);
+  });
+}
+async function streamFile(L,id){
+  const p=L.xf.out.get(id);
+  if(!p||p.started) return;
+  p.started=true;
+  const grp=p.grp;
+  const digest=[];
+  let seq=0, off=0;
+  try{
+    while(off<grp.size){
+      if(p.cancel||grp.cancel||!L.sec.ready||!L.dc||L.dc.readyState!=="open") throw new Error("中断");
+      const data=new Uint8Array(await grp.file.slice(off,Math.min(off+CHUNK,grp.size)).arrayBuffer());
+      digest.push(data);
+      await sendChunk(L,p,seq,data);
+      off+=data.length; seq++; p.sent=off;
+      if(seq%4===0){ groupProgress(grp); await drain(L.dc); }
+    }
+    const h=bytesToHex(await sha256(concat(...digest)));
+    digest.length=0;
+    await sendCtl(L,{t:"fe",id,h});
+  }catch(e){
+    grp.failed++; L.xf.out.delete(id);
+    groupProgress(grp);
+    try{ await sendCtl(L,{t:"fx",id}); }catch{}
+  }
+}
+async function onMessage(L,m){
+  switch(m.t){
+    case "rdy": break;
+    case "m": {
+      const body=String(m.b).slice(0,4000);
+      logLine("rx",linkName(L),body);
+      const c=await convForLink(L);
+      if(c) HIST.put(c,{d:"rx",who:linkName(L),peer:L.peer,k:"m",b:body});
+      break; }
+    case "fo": await onOffer(L,m); break;
+    case "fy": { const p=L.xf.out.get(m.id); if(p){ streamFile(L,m.id); } break; }
+    case "fn": { const p=L.xf.out.get(m.id);
+      if(p){ p.grp.failed++; L.xf.out.delete(m.id); groupProgress(p.grp);
+             sys(linkName(L)+" は受信を拒否しました。"); } break; }
+    case "fp": { const p=L.xf.out.get(m.id); if(p){ p.acked=Number(m.g)||0; groupProgress(p.grp);} break; }
+    case "fk": { const p=L.xf.out.get(m.id);
+      if(p){ p.acked=p.grp.size; p.grp.done++; L.xf.out.delete(m.id); groupProgress(p.grp); } break; }
+    case "fe": await onEnd(L,m); break;
+    case "fx": {
+      const p=L.xf.out.get(m.id);
+      if(p){ p.cancel=true; p.grp.failed++; L.xf.out.delete(m.id); groupProgress(p.grp); }
+      const i=L.xf.in.get(m.id);
+      if(i){ finishCard(i.el,false,"相手が中止しました"); L.xf.in.delete(m.id); }
+      break; }
+    case "fd": { const p=L.xf.out.get(m.id);
+      if(p){ p.grp.failed++; L.xf.out.delete(m.id); groupProgress(p.grp); } break; }
+    case "pq": await sendCtl(L,{t:"pr",v:await profVersion(myProfile()),p:myProfile()}); break;
+    case "pr": {
+      const p=profSanitize(m.p); if(!p) break;
+      if(!p.n) p.n=L.cs;
+      const pv = typeof m.v==="string" ? m.v.slice(0,32) : await profVersion(p);
+      L.pv=pv; L.prof=p;
+      if(!Vault.data.profiles) Vault.data.profiles={};
+      Vault.data.profiles[L.peer]={pv,p,t:nowSec()};
+      trimProfiles(); saveSoon();
+      paintRoster(); paintPeers(); if(SELECTED===L.peer) paintSelected();
+      break; }
+    case "pu": if(typeof m.v==="string"&&m.v!==L.pv){ L.pv=m.v; await sendCtl(L,{t:"pq"}); } break;
+  }
+}
+async function onOffer(L,m){
+  const id=String(m.id||"");
+  if(!/^[0-9a-f]{16}$/.test(id)) return;
+  const size=Number(m.size)||0, n=Number(m.n)||0;
+  const name=String(m.name||"file").slice(0,160).replace(/[\r\n\t]/g,"");
+  const mime=String(m.mime||"application/octet-stream").slice(0,80);
+  const el=makeCard("in",name,size,linkName(L));
+  if(size<=0||n<=0||n>200000||Math.ceil(size/CHUNK)!==n){
+    finishCard(el,false,"メタデータが不正なため拒否"); sendCtl(L,{t:"fn",id}); return;
+  }
+  if(size>maxRecv()){
+    finishCard(el,false,"受信上限 "+fmtBytes(maxRecv())+" を超えるため拒否しました");
+    sendCtl(L,{t:"fn",id}); return;
+  }
+  let xkey=null,xpfx=null;
+  try{
+    const kr=b64u.dec(String(m.k||"")), pr=b64u.dec(String(m.np||""));
+    if(kr.length!==32||pr.length!==8) throw new Error("寸法違い");
+    xkey=await aesKey(kr); xpfx=pr; kr.fill(0);
+  }catch{ finishCard(el,false,"転送鍵が不正なため拒否しました"); sendCtl(L,{t:"fn",id}); return; }
+
+  const rec={ el, name, mime, size, n, chunks:new Array(n), got:0, bytes:0,
+              t0:Date.now(), lastAck:0, key:xkey, pfx:xpfx };
+  L.xf.in.set(id,rec);
+  if(m.thumb&&m.thumb.d) showThumb(el,m.thumb);
+  const start=()=>{ rec.t0=Date.now(); el.stat.textContent="受信中";
+    cardBtn(el,"中止","cut",()=>{ sendCtl(L,{t:"fx",id});
+      finishCard(el,false,"受信を中止しました"); L.xf.in.delete(id); });
+    sendCtl(L,{t:"fy",id}); };
+  if(optAuto()&&L.verified){ start(); return; }
+  el.stat.className="xf-stat warn";
+  el.stat.textContent=(L.verified?"":"未照合の相手です。")+"受信しますか？";
+  const yes=cardBtn(el,"受信","go",()=>{ yes.remove(); no.remove(); el.stat.className="xf-stat"; start(); });
+  const no=cardBtn(el,"拒否","cut",()=>{ yes.remove(); no.remove();
+    sendCtl(L,{t:"fn",id}); finishCard(el,false,"受信を拒否しました"); L.xf.in.delete(id); });
+}
+function onChunk(L,id,seq,data){
+  const rec=L.xf.in.get(id);
+  if(!rec) return;
+  if(seq<0||seq>=rec.n||rec.chunks[seq]) return;
+  rec.chunks[seq]=data.slice();
+  rec.got++; rec.bytes+=data.length;
+  if(rec.bytes>rec.size+CHUNK){
+    sendCtl(L,{t:"fx",id}); finishCard(rec.el,false,"申告サイズを超えたため中断");
+    L.xf.in.delete(id); return;
+  }
+  progress(rec.el,rec.bytes,rec.size,rec.t0);
+  if(rec.bytes-rec.lastAck>rec.size/20||rec.got===rec.n){
+    rec.lastAck=rec.bytes; sendCtl(L,{t:"fp",id,g:rec.bytes});
+  }
+}
+async function onEnd(L,m){
+  const id=String(m.id||""), rec=L.xf.in.get(id);
+  if(!rec) return;
+  if(rec.got!==rec.n){
+    finishCard(rec.el,false,"チャンクが不足しています ("+rec.got+"/"+rec.n+")");
+    sendCtl(L,{t:"fd",id}); L.xf.in.delete(id); return;
+  }
+  const all=concat(...rec.chunks); rec.chunks.length=0;
+  if(bytesToHex(await sha256(all))!==m.h){
+    finishCard(rec.el,false,"SHA-256が一致しません。破棄しました。");
+    sendCtl(L,{t:"fd",id}); L.xf.in.delete(id); return;
+  }
+  finishCard(rec.el,true,"受信完了 ✔ SHA-256一致");
+  renderMedia(rec.el,new Blob([all],{type:rec.mime}),rec.name,rec.mime);
+  L.xf.in.delete(id);
+  const conv=await convForLink(L);
+  if(conv){
+    const bid=await HIST.putBlob(conv,all,rec.mime);
+    HIST.put(conv,{d:"rx",who:linkName(L),peer:L.peer,k:"f",
+                   n:rec.name,mt:rec.mime,sz:rec.size,bid});
+    HIST.usage();
+  }
+  sendCtl(L,{t:"fk",id});
+  sys(linkName(L)+" からファイルを受信: "+rec.name+" ("+fmtBytes(rec.size)+")");
+}
+const b64ToStd = s => String(s).replace(/-/g,"+").replace(/_/g,"/");
+function showThumb(el,thumb){
+  const box=document.createElement("div"); box.className="media thumb";
+  const img=document.createElement("img");
+  img.alt="先行プレビュー"; img.src="data:image/jpeg;base64,"+b64ToStd(thumb.d);
+  const bar=document.createElement("div"); bar.className="mediabar";
+  bar.innerHTML='<span>先行プレビュー'+(thumb.w?" — "+thumb.w+"×"+thumb.h:"")+'</span>';
+  box.append(img,bar); el.box.appendChild(box); el.preview=box;
+}
+function renderMedia(el,blob,name,mime){
+  if(el.preview) el.preview.remove();
+  const url=URL.createObjectURL(blob);
+  const box=document.createElement("div"); box.className="media";
+  if(/^image\//.test(mime)){
+    const img=document.createElement("img");
+    img.src=url; img.alt=name; img.loading="lazy";
+    img.onclick=()=>{ $("#lightboxImg").src=url; $("#lightbox").classList.add("on"); };
+    box.appendChild(img);
+  } else if(/^video\//.test(mime)){
+    const v=document.createElement("video");
+    v.src=url; v.controls=true; v.playsInline=true; v.preload="metadata";
+    box.appendChild(v);
+  } else if(/^audio\//.test(mime)){
+    const a=document.createElement("audio");
+    a.src=url; a.controls=true; a.style.width="100%"; a.style.display="block";
+    box.appendChild(a);
+  }
+  const bar=document.createElement("div"); bar.className="mediabar";
+  const sp=document.createElement("span"); sp.textContent=mime||"application/octet-stream";
+  const a=document.createElement("a"); a.href=url; a.download=name; a.textContent="保存";
+  bar.append(sp,a); box.appendChild(bar); el.box.appendChild(box);
+  if(atBottom()) logEl.scrollTop=logEl.scrollHeight;
+}
+$("#lightbox").onclick=()=>$("#lightbox").classList.remove("on");
+document.addEventListener("keydown",e=>{ if(e.key==="Escape") $("#lightbox").classList.remove("on"); });
+
+/* ════════ §11 画面 ════════ */
+(function ticks(){
+  const g=$("#ticks");
+  for(let i=0;i<=10;i++){
+    const a=(-60+i*12)*Math.PI/180, r1=i%5===0?58:63, r2=68;
+    const l=document.createElementNS("http://www.w3.org/2000/svg","line");
+    l.setAttribute("x1",100+Math.sin(a)*r1); l.setAttribute("y1",88-Math.cos(a)*r1);
+    l.setAttribute("x2",100+Math.sin(a)*r2); l.setAttribute("y2",88-Math.cos(a)*r2);
+    if(i%5===0) l.setAttribute("stroke-width","2.4");
+    g.appendChild(l);
+  }
+})();
+function setNeedle(ms){
+  const c=Math.max(0,Math.min(400,ms));
+  $("#needle").style.transform="rotate("+(-60+(c/400)*120).toFixed(1)+"deg)";
+  const v=$("#rttVal");
+  v.textContent = ms>=0 ? Math.round(ms) : "---";
+  v.style.color = ms<0?"var(--engrave-dim)":ms<150?"var(--phos)":ms<300?"var(--amber)":"var(--fault)";
+}
+function setIce(st){
+  document.querySelectorAll("#iceCol div").forEach(d=>{
+    const hit=d.dataset.k===st;
+    d.classList.toggle("hit",hit);
+    const l=d.querySelector(".lamp"); l.className="lamp";
+    if(!hit) return;
+    if(st==="failed"||st==="disconnected") l.classList.add("r");
+    else if(st==="checking"||st==="new") l.classList.add("a","blink");
+    else l.classList.add("g");
+  });
+}
+function gauge(id,val,cls){ const e=$(id); e.textContent=val; e.className=cls||""; }
+function maskIp(ip){
+  if(!ip) return "---";
+  if(ip.includes(":")) return ip.split(":").slice(0,3).join(":")+":····";
+  const p=ip.split(".");
+  return p.length===4 ? p[0]+"."+p[1]+"."+p[2]+".···" : ip;
+}
+function paintRelays(){
+  $("#relayPanel").innerHTML=Net.relays.map(r=>{
+    const cls=r.state==="open"?"g":r.state==="connecting"?"a blink":(r.state==="error"||r.state==="down")?"r":"";
+    return '<div class="rl"><span class="lamp '+cls+'"></span><span class="rn'+(r.state==="open"?" up":"")+'">'+
+           esc(r.host)+'</span><span class="rc">'+r.sent+'/'+r.got+(r.rej?" ✕"+r.rej:"")+'</span></div>';
+  }).join("")||'<div class="rl"><span class="rn">未設定</span></div>';
+  $("#relayTag").textContent=Net.up+"/"+Net.relays.length;
+  const n=$("#lampNet"); n.className="lamp";
+  if(Net.up>0) n.classList.add("g"); else if(Net.relays.length) n.classList.add("a","blink");
+}
+function setSecLamp(){
+  const l=$("#lampSec"), k=$("#lampLink");
+  l.className="lamp"; k.className="lamp";
+  const ready=[...LINKS.values()].filter(L=>L.sec.ready);
+  if(!ready.length) return;
+  k.classList.add("g");
+  if(ready.every(L=>L.verified)) l.classList.add("g");
+  else l.classList.add("v","blink");
+}
+function paintRoom(){
+  const p=$("#roomPlate");
+  p.classList.toggle("off",!ROOM.joined);
+  $("#roomState").textContent=ROOM.joined?("参加者 "+(ROOM.seen.size+1)+"人"):"未参加";
+  $("#roomOut").style.display=ROOM.joined?"none":"";
+  $("#roomIn").style.display=ROOM.joined?"":"none";
+  const id=$("#roomId");
+  if(ROOM.joined){
+    id.classList.remove("dim");
+    id.textContent=bech32Encode("wmecroom",ROOM.id);
+  } else {
+    id.classList.add("dim");
+    id.textContent="ルームに参加すると、参加者全員と直接接続します（最大6人）。";
+  }
+}
+function paintRoster(){
+  const box=$("#roster"); box.textContent="";
+  const links=[...LINKS.values()];
+  const pending=ROOM.joined ? [...ROOM.seen.keys()].filter(p=>!LINKS.has(p)) : [];
+  $("#memberTag").textContent=links.filter(L=>L.sec.ready).length+
+    (pending.length?" (+"+pending.length+")":"");
+  if(!links.length&&!pending.length){
+    const d=document.createElement("div"); d.className="rempty";
+    d.textContent=ROOM.joined?"参加者を検索中":"接続なし";
+    box.appendChild(d); return;
+  }
+  for(const L of links){
+    const row=document.createElement("div");
+    row.className="rrow"+(SELECTED===L.peer?" sel":"")+(L.verified?" ok":"");
+    const lamp=document.createElement("span");
+    lamp.className="lamp "+(L.state==="failed"?"r":L.sec.ready?(L.verified?"g":"v"):"a blink");
+    let face;
+    if(L.prof&&L.prof.av){ face=new Image(); face.src=jpegURL(L.prof.av); face.alt=""; }
+    else { face=document.createElement("span"); face.textContent=((linkName(L)[0]||"?")).toUpperCase(); }
+    face.className="rface";
+    const main=document.createElement("div"); main.className="rmain";
+    const nm=document.createElement("div"); nm.className="rname"; nm.textContent=linkName(L);
+    const sub=document.createElement("div"); sub.className="rsub";
+    sub.textContent=fingerprint(L.peer)+(L.sec.ready?("  G"+L.sec.gen):"  接続中");
+    main.append(nm,sub);
+    const rtt=document.createElement("span"); rtt.className="rrtt";
+    rtt.textContent=L.rtt>=0?Math.round(L.rtt)+"ms":"";
+    row.append(lamp,face,main,rtt);
+    row.onclick=()=>{ SELECTED=L.peer; paintRoster(); paintSelected(); paintInstruments(); };
+    box.appendChild(row);
+  }
+  for(const p of pending){
+    const rec=ROOM.seen.get(p);
+    const row=document.createElement("div"); row.className="rrow";
+    const lamp=document.createElement("span"); lamp.className="lamp a blink";
+    const face=document.createElement("span"); face.className="rface"; face.textContent="…";
+    const main=document.createElement("div"); main.className="rmain";
+    const nm=document.createElement("div"); nm.className="rname";
+    nm.textContent=rec.cs||fingerprint(p);
+    const sub=document.createElement("div"); sub.className="rsub"; sub.textContent="接続待ち";
+    main.append(nm,sub); row.append(lamp,face,main);
+    box.appendChild(row);
+  }
+}
+function paintSelected(){
+  const L=SELECTED?LINKS.get(SELECTED):null;
+  const d=$("#peerDossier"), kp=$("#keyplate");
+  if(!L||!L.sec.ready){
+    d.style.display="none"; kp.classList.remove("on","ok");
+    $("#peerTag").textContent=LINKS.size?"—":"NO PEER";
+    $("#instTag").textContent="—";
+    return;
+  }
+  d.style.display="";
+  paintDossier(d,L.prof||emptyProfile(),fingerprint(L.peer),null);
+  $("#peerStamp").style.display=L.verified?"":"none";
+  kp.classList.add("on"); kp.classList.toggle("ok",L.verified);
+  $("#snGrid").innerHTML=L.sn.map(g=>"<span>"+g+"</span>").join("");
+  const st=$("#kpState");
+  st.textContent=L.verified?"照合済み":"未照合";
+  st.className=L.verified?"ok":"";
+  $("#peerTag").textContent=linkName(L)+" "+fingerprint(L.peer);
+  $("#instTag").textContent=fingerprint(L.peer);
+}
+function paintInstruments(){
+  const L=SELECTED?LINKS.get(SELECTED):null;
+  if(!L){
+    setNeedle(-1); setIce("");
+    ["#gPath","#gRemote","#gDtls","#gSess","#gTrust","#gRatchet"].forEach(g=>gauge(g,"---"));
+    gauge("#gDc","CLOSED"); gauge("#gFrames","0 / 0"); gauge("#gBuf","0 B");
+    gauge("#gTx","0 B"); gauge("#gRx","0 B"); gauge("#gUp","--:--");
+    return;
+  }
+  setNeedle(L.rtt); setIce(L.ice);
+  gauge("#gPath",L.path||"---",/RELAY/.test(L.path)?"warn":L.path?"ok":"");
+  gauge("#gRemote",L.remote||"---");
+  gauge("#gDtls",(L.dtls||"---").toUpperCase(),L.dtls==="connected"?"ok":"");
+  gauge("#gDc",L.dc&&L.dc.readyState==="open"?"OPEN":"CLOSED",L.dc&&L.dc.readyState==="open"?"ok":"");
+  gauge("#gSess",L.sec.ready?"DOUBLE RATCHET":"---",L.sec.ready?"ok":"");
+  gauge("#gTrust",L.sec.ready?(L.verified?"VERIFIED":"UNVERIFIED"):"---",L.verified?"ok":"vio");
+  gauge("#gRatchet",L.sec.ready?("G"+L.sec.gen+"  \u2191"+L.sec.Ns+" \u2193"+L.sec.Nr):"---",L.sec.ready?"ok":"");
+  gauge("#gFrames",L.sec.sent+" / "+L.sec.recv);
+  gauge("#gBuf",fmtBytes(L.dc?L.dc.bufferedAmount:0));
+  gauge("#gTx",fmtBytes(L.tx)); gauge("#gRx",fmtBytes(L.rx));
+  gauge("#gUp",L.since?(pad(Math.floor((Date.now()-L.since)/60000))+":"+
+    pad(Math.floor((Date.now()-L.since)/1000)%60)):"--:--");
+}
+async function pollAll(){
+  for(const L of LINKS.values()){
+    if(!L.pc) continue;
+    let st; try{ st=await L.pc.getStats(); }catch{ continue; }
+    let pair=null;
+    st.forEach(r=>{ if(r.type==="candidate-pair"&&r.state==="succeeded"){ if(!pair||r.nominated) pair=r; } });
+    if(pair){
+      const lc=st.get(pair.localCandidateId), rc=st.get(pair.remoteCandidateId);
+      const ty=c=>c?(c.candidateType||"?").toUpperCase():"?";
+      L.path=ty(lc)+" > "+ty(rc);
+      L.remote=rc&&rc.address?maskIp(rc.address):"---";
+      if(typeof pair.currentRoundTripTime==="number") L.rtt=pair.currentRoundTripTime*1000;
+    }
+  }
+  paintInstruments(); paintRoster();
+}
+function paintPeers(){
+  const box=$("#peerList"); box.textContent="";
+  const es=Object.entries(Vault.data.peers||{});
+  const profs=Vault.data.profiles||{};
+  if(!es.length){
+    const d=document.createElement("div"), sp=document.createElement("span");
+    sp.className="pn"; sp.textContent="記録なし"; d.appendChild(sp); box.appendChild(d); return;
+  }
+  for(const [k,v] of es){
+    const rec=profs[k], p=rec&&rec.p;
+    const d=document.createElement("div");
+    const lamp=document.createElement("span"); lamp.className="lamp "+(v.verified?"g":"v");
+    let face;
+    if(p&&p.av){ face=new Image(); face.src=jpegURL(p.av); face.alt=""; }
+    else face=document.createElement("span");
+    face.className="pa";
+    const nm=document.createElement("span"); nm.className="pn";
+    nm.textContent=(p&&p.n)||v.cs||"(名称なし)";
+    const fp=document.createElement("span"); fp.className="pf"; fp.textContent=fingerprint(k);
+    d.append(lamp,face,nm,fp); box.appendChild(d);
+  }
+}
+function enableComposer(){
+  const any=[...LINKS.values()].some(L=>L.sec.ready);
+  $("#input").disabled=!any; $("#btnSend").disabled=!any; $("#btnAttach").disabled=!any;
+  $("#input").placeholder=any?"Enterで送信。画像は貼り付けかドラッグ&ドロップ":"未接続";
+  const n=[...LINKS.values()].filter(L=>L.sec.ready).length;
+  const t=$("#targetName");
+  t.textContent = n===0 ? "—" : n===1 ? linkName([...LINKS.values()].find(L=>L.sec.ready)) : (n+"人（ルームの全員）");
+  t.className = n>1 ? "multi" : "";
+  $("#modeTag").textContent = !ID.pubHex ? "LOCKED" : n ? (ROOM.joined?"IN ROOM":"LINKED")
+    : (Net.up?(ROOM.joined?"SEEKING":"STANDBY"):"NO RELAY");
+}
+
+/* ════════ §12 接続・着信・切断 ════════ */
+async function dial(peerHex,quiet){
+  if(LINKS.has(peerHex)) return;
+  if(peerHex===ID.pubHex){ if(!quiet) fail("自分自身には接続できません。"); return; }
+  if(LINKS.size>=MAX_LINKS){ if(!quiet) fail("接続数の上限("+MAX_LINKS+")に達しています。"); return; }
+  if(!Net.up){ if(!quiet) fail("リレーに未接続です。"); return; }
+  const L=makeLink(peerHex);
+  L.role="caller"; L.sid=bytesToHex(crypto.getRandomValues(new Uint8Array(4)));
+  L.state="connecting";
+  if(!quiet) sys("接続中: "+fingerprint(peerHex));
+  L.pc=newPC(L);
+  wireDC(L,L.pc.createDataChannel("wmec",{ordered:true}));
+  const offer=await L.pc.createOffer();
+  await L.pc.setLocalDescription(offer);
+  await signalTo(peerHex,{v:1,s:L.sid,t:"offer",cs:ID.cs,d:{type:offer.type,sdp:offer.sdp}});
+  setTimeout(()=>{ if(LINKS.get(peerHex)===L&&!L.remoteSet) dropLink(L,false,null); },30000);
+  enableComposer();
+}
+async function onSignal(ev){
+  let p; try{ p=await openFrom(ev.pubkey,ev.content); }catch{ return; }
+  if(p.v!==1) return;
+  const L=LINKS.get(ev.pubkey);
+  if(p.t==="offer"){
+    if(L){ signalTo(ev.pubkey,{v:1,s:p.s,t:"busy"}); return; }
+    if(LINKS.size>=MAX_LINKS){ signalTo(ev.pubkey,{v:1,s:p.s,t:"busy"}); return; }
+    /* 参加者からの呼びは自動応答、それ以外は確認する */
+    if(ROOM.joined&&ROOM.seen.has(ev.pubkey)){ await answer(ev.pubkey,p); return; }
+    HAIL={pub:ev.pubkey,sid:p.s,sdp:p.d,cs:String(p.cs||"").slice(0,16)};
+    const known=Vault.data.peers[ev.pubkey];
+    $("#hailFp").textContent=fingerprint(ev.pubkey);
+    $("#hailCs").textContent=(HAIL.cs?"("+HAIL.cs+")":"")+(known&&known.verified?" ✔照合済み":"");
+    $("#hail").classList.add("on");
+    sys("着信: "+fingerprint(ev.pubkey)+(HAIL.cs?" ("+HAIL.cs+")":"")+
+        (known&&known.verified?" — 照合済みの相手です":" — 未知の相手です"));
+    return;
+  }
+  if(!L||p.s!==L.sid) return;
+  if(p.t==="answer"){
+    if(L.remoteSet) return;
+    await L.pc.setRemoteDescription(p.d); L.remoteSet=true;
+    for(const c of L.pendingIce) try{ await L.pc.addIceCandidate(c); }catch{}
+    L.pendingIce=[];
+  } else if(p.t==="ice"){
+    if(L.remoteSet){ try{ await L.pc.addIceCandidate(p.c); }catch{} }
+    else L.pendingIce.push(p.c);
+  } else if(p.t==="bye"){ dropLink(L,false,fingerprint(L.peer)+" が切断しました"); }
+  else if(p.t==="busy"){ dropLink(L,false,null); }
+}
+async function answer(pub,p){
+  const L=makeLink(pub);
+  L.role="callee"; L.sid=p.s; L.cs=String(p.cs||"").slice(0,16); L.state="connecting";
+  L.pc=newPC(L);
+  L.pc.ondatachannel=e=>wireDC(L,e.channel);
+  await L.pc.setRemoteDescription(p.sdp||p.d); L.remoteSet=true;
+  const ans=await L.pc.createAnswer(); await L.pc.setLocalDescription(ans);
+  await signalTo(pub,{v:1,s:L.sid,t:"answer",cs:ID.cs,d:{type:ans.type,sdp:ans.sdp}});
+  for(const c of L.pendingIce) try{ await L.pc.addIceCandidate(c); }catch{}
+  L.pendingIce=[];
+  enableComposer();
+}
+function dropLink(L,notify,reason){
+  if(!L) return;
+  if(notify&&!L.manual) try{ signalTo(L.peer,{v:1,s:L.sid,t:"bye"}); }catch{}
+  for(const [,p] of L.xf.out) if(p.grp&&!p.grp.cancel){ p.grp.failed++; groupProgress(p.grp); }
+  for(const [,r] of L.xf.in) finishCard(r.el,false,"切断により中断");
+  L.xf.out.clear(); L.xf.in.clear();
+  clearTimeout(L.sec.timer);
+  if(L.dc) try{ L.dc.close(); }catch{}
+  if(L.pc) try{ L.pc.close(); }catch{}
+  LINKS.delete(L.peer);
+  if(SELECTED===L.peer) SELECTED=[...LINKS.keys()][0]||null;
+  paintRoster(); paintSelected(); paintInstruments(); setSecLamp(); enableComposer();
+  if(reason) sys(reason);
+}
+function dropAll(notify){
+  for(const L of [...LINKS.values()]) dropLink(L,notify,null);
+}
+$("#hailOk").onclick=async()=>{
+  const h=HAIL; if(!h) return;
+  $("#hail").classList.remove("on"); HAIL=null;
+  try{ await answer(h.pub,{s:h.sid,d:h.sdp,cs:h.cs}); }
+  catch(e){ fail("応答に失敗: "+e.message); }
+};
+$("#hailNo").onclick=()=>{
+  const h=HAIL; if(!h) return;
+  $("#hail").classList.remove("on"); HAIL=null;
+  signalTo(h.pub,{v:1,s:h.sid,t:"busy"});
+  sys("着信を拒否しました。");
+};
+$("#btnDrop").onclick=()=>{ const L=SELECTED?LINKS.get(SELECTED):null;
+  if(L) dropLink(L,true,linkName(L)+" と切断しました。"); };
+
+/* ════════ §13 操作 ════════ */
+function doSend(){
+  const el=$("#input"), body=el.value.replace(/\s+$/,"");
+  if(!body) return;
+  broadcast({t:"m",b:body.slice(0,4000),ts:Date.now()}).then(async n=>{
+    if(n){
+      logLine("tx",ID.cs||"SELF",body); el.value=""; el.style.height="42px";
+      for(const c of await convsOutgoing()) HIST.put(c,{d:"tx",who:ID.cs||"SELF",k:"m",b:body.slice(0,4000)});
+    }
+    else fail("送信できません。接続中の相手がいません。");
+  }).catch(e=>fail("送信失敗: "+e.message));
+}
+$("#btnSend").onclick=doSend;
+$("#input").addEventListener("keydown",e=>{
+  if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); doSend(); }
+});
+$("#input").addEventListener("input",e=>{
+  e.target.style.height="42px";
+  e.target.style.height=Math.min(120,e.target.scrollHeight)+"px";
+});
+$("#callsign").addEventListener("input",e=>{
+  ID.cs=e.target.value.trim().slice(0,16);
+  Vault.data.cs=ID.cs; profileChanged();
+});
+(function buildAccents(){
+  const row=$("#accRow");
+  for(const [key,col] of ACCENTS){
+    const b=document.createElement("button");
+    b.type="button"; b.dataset.acc=key; b.title=key;
+    b.style.background="linear-gradient(180deg,"+col+","+col+"88)"; b.style.color=col;
+    b.setAttribute("aria-pressed","false"); b.setAttribute("aria-label","配色 "+key);
+    b.onclick=()=>{ prof().c=key; paintAccentRow(); profileChanged(); };
+    row.appendChild(b);
+  }
+})();
+function paintAccentRow(){
+  const cur=(Vault.data.profile&&Vault.data.profile.c)||"steel";
+  document.querySelectorAll("#accRow button").forEach(b=>
+    b.setAttribute("aria-pressed",String(b.dataset.acc===cur)));
+}
+$("#pfStatus").addEventListener("input",e=>{
+  prof().s=e.target.value.replace(/[\r\n\t]/g," ").slice(0,PCAP.s); profileChanged();
+});
+$("#pfBio").addEventListener("input",e=>{ prof().b=e.target.value.slice(0,PCAP.b); profileChanged(); });
+let pfTarget=null;
+$("#btnAvatar").onclick=()=>{ pfTarget="av"; $("#pfFile").click(); };
+$("#btnBanner").onclick=()=>{ pfTarget="bn"; $("#pfFile").click(); };
+$("#pfFile").onchange=async e=>{
+  const f=e.target.files&&e.target.files[0]; e.target.value="";
+  if(!f||!pfTarget) return;
+  if(!/^image\//.test(f.type)){ fail("画像ファイルを選んでください。"); return; }
+  try{
+    const b = pfTarget==="av" ? await coverJPEG(f,96,96,PCAP.av) : await coverJPEG(f,560,140,PCAP.bn);
+    if(!b){ fail("画像を上限内に収められませんでした。"); return; }
+    prof()[pfTarget]=b; await profileChanged();
+    sys((pfTarget==="av"?"アイコン":"バナー")+"を設定しました（"+fmtBytes(Math.floor(b.length*0.75))+"）。");
+  }catch(err){ fail("画像の読み込みに失敗: "+err.message); }
+};
+$("#btnAvatarClr").onclick=()=>{ prof().av=""; profileChanged(); sys("アイコンを削除しました。"); };
+$("#btnBannerClr").onclick=()=>{ prof().bn=""; profileChanged(); sys("バナーを削除しました。"); };
+
+function queueFiles(list){
+  const files=Array.from(list||[]).slice(0,10);
+  if(!files.length) return;
+  if(![...LINKS.values()].some(L=>L.sec.ready)){ fail("接続中の相手がいません。"); return; }
+  (async()=>{ for(const f of files) await offerFile(f); })();
+}
+$("#btnAttach").onclick=()=>$("#fileIn").click();
+$("#fileIn").onchange=e=>{ queueFiles(e.target.files); e.target.value=""; };
+$("#input").addEventListener("paste",e=>{
+  const fs=e.clipboardData&&e.clipboardData.files;
+  if(fs&&fs.length){ e.preventDefault(); queueFiles(fs); }
+});
+["dragenter","dragover"].forEach(t=>document.addEventListener(t,e=>{
+  if(e.dataTransfer&&Array.from(e.dataTransfer.types||[]).includes("Files")){
+    e.preventDefault(); $("#bayC").classList.add("drop");
+  }
+}));
+["dragleave","drop"].forEach(t=>document.addEventListener(t,e=>{
+  if(t==="drop") e.preventDefault();
+  if(t==="dragleave"&&e.relatedTarget) return;
+  $("#bayC").classList.remove("drop");
+}));
+document.addEventListener("drop",e=>{
+  if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length) queueFiles(e.dataTransfer.files);
+});
+
+async function setVerified(v){
+  const L=SELECTED?LINKS.get(SELECTED):null;
+  if(!L||!L.sec.ready){ fail("相手を選んでください。"); return; }
+  const rec=Vault.data.peers[L.peer]||{};
+  rec.verified=v; rec.cs=L.cs; rec.last=nowSec();
+  Vault.data.peers[L.peer]=rec; await Vault.save();
+  L.verified=v;
+  paintSelected(); paintRoster(); paintPeers(); paintInstruments(); setSecLamp();
+  secl(v?"照合済みとして記録: "+fingerprint(L.peer):"照合を取り消しました: "+fingerprint(L.peer));
+}
+$("#btnVerify").onclick=()=>setVerified(true);
+$("#btnUnverify").onclick=()=>setVerified(false);
+
+async function copyText(text,btn){
+  try{ await navigator.clipboard.writeText(text); }
+  catch{
+    const ta=document.createElement("textarea");
+    ta.value=text; ta.style.position="fixed"; ta.style.opacity="0";
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); }catch{}
+    ta.remove();
+  }
+  if(btn){ const o=btn.textContent; btn.textContent="複製済"; setTimeout(()=>btn.textContent=o,1400); }
+}
+const baseURL = () => location.protocol==="file:" ? "" : location.origin+location.pathname;
+$("#btnInvite").onclick=e=>{ copyText(baseURL()?baseURL()+"#c="+ID.npub:ID.npub,e.target);
+  sys("招待リンクをコピーしました。"); };
+$("#btnNpub").onclick=e=>{ copyText(ID.npub,e.target); sys("npubをコピーしました。"); };
+
+/* ルームの操作 */
+$("#btnRoomNew").onclick=async()=>{
+  await joinRoom(crypto.getRandomValues(new Uint8Array(32)));
+  sys("ルームを作成しました。");
+};
+$("#btnRoomJoin").onclick=()=>{
+  const f=$("#roomKeyIn");
+  if(f.style.display==="none"){ f.style.display=""; f.focus(); return; }
+  const m=String(f.value).match(/wmecroom1[0-9a-z]+/i);
+  const d=m?bech32Decode(m[0]):null;
+  if(!d||d.hrp!=="wmecroom"||d.bytes.length!==32){ fail("ルームの招待が読めません。"); return; }
+  f.value=""; f.style.display="none";
+  joinRoom(d.bytes).catch(e=>fail("参加に失敗: "+e.message));
+};
+$("#btnRoomInvite").onclick=e=>{
+  const s=bech32Encode("wmecroom",ROOM.id);
+  copyText(baseURL()?baseURL()+"#r="+s:s,e.target);
+  sys("ルームの招待をコピーしました。渡した相手は誰でも参加できます。");
+};
+$("#btnRoomLeave").onclick=()=>leaveRoom(true);
+$("#roomKeyIn").addEventListener("keydown",e=>{ if(e.key==="Enter") $("#btnRoomJoin").click(); });
+$("#btnDial").onclick=()=>{
+  const v=$("#dial").value.trim();
+  const m=v.match(/npub1[0-9a-z]+/i);
+  const d=m?bech32Decode(m[0]):null;
+  const hex=(d&&d.hrp==="npub"&&d.bytes.length===32) ? bytesToHex(d.bytes)
+          : (/^[0-9a-fA-F]{64}$/.test(v)?v.toLowerCase():null);
+  if(!hex){ fail("npub または招待リンクを貼り付けてください。"); return; }
+  const L0=LINKS.get(hex); if(L0){ SELECTED=hex; paintRoster(); paintSelected(); return; }
+  dial(hex,false).then(()=>{ const L=LINKS.get(hex); if(L) L.manualDirect=true; })
+    .catch(e=>fail("接続に失敗: "+e.message));
+};
+["optHist","optHistMedia","optHistDays"].forEach(k=>{
+  const el=$("#"+k), saved=store.get("wmec."+k);
+  if(saved!==null){ if(el.type==="checkbox") el.checked=saved==="1"; else el.value=saved; }
+  el.addEventListener("change",()=>store.set("wmec."+k, el.type==="checkbox"?(el.checked?"1":"0"):el.value));
+});
+$("#btnHistConv").onclick=async()=>{
+  if(!HIST.ready){ fail("履歴が読み込まれていません。"); return; }
+  const c=HIST.conv||await convForLink([...LINKS.values()].find(L=>L.sec.ready));
+  if(!c){ fail("対象の会話がありません。"); return; }
+  if(!confirm("この会話の履歴を削除します。元に戻せません。続行しますか？")) return;
+  await HIST.clearConv(c); HIST.loaded.delete(c); HIST.usage();
+  sys("この会話の履歴を削除しました。");
+};
+$("#btnHistAll").onclick=async()=>{
+  if(!HIST.ready){ fail("履歴が読み込まれていません。"); return; }
+  if(!confirm("すべての会話の履歴とメディアを削除します。元に戻せません。続行しますか？")) return;
+  await HIST.clearAll(); HIST.loaded=new Set(); HIST.usage();
+  sys("すべての履歴を削除しました。");
+};
+$("#btnPeerClear").onclick=async()=>{
+  if(!confirm("既知の相手の記録をすべて消去します。照合済みの印も失われます。続行しますか？")) return;
+  Vault.data.peers={}; Vault.data.profiles={}; await Vault.save(); paintPeers();
+  sys("既知の相手の記録を削除しました。");
+};
+$("#btnKeyOut").onclick=e=>{ copyText(bech32Encode("nsec",ID.priv),e.target);
+  sys("秘密鍵(nsec)をコピーしました。取り扱いに注意してください。"); };
+$("#btnKeyNew").onclick=async()=>{
+  if(LINKS.size){ fail("接続中は鍵を変更できません。"); return; }
+  if(!confirm("鍵を再生成すると現在の鍵 "+ID.fp+" は失われます。続行しますか？")) return;
+  keyCache.clear(); adoptKey(newKeypair().priv); await Vault.save(); Net.resub();
+  sys("鍵を再生成しました。新しい鍵ID: "+ID.fp);
+};
+$("#btnKeyIn").onclick=async()=>{
+  if(LINKS.size){ fail("接続中は鍵を変更できません。"); return; }
+  const v=$("#keyIn").value.trim();
+  try{
+    let priv;
+    if(/^nsec1/i.test(v)){
+      const d=bech32Decode(v);
+      if(!d||d.hrp!=="nsec"||d.bytes.length!==32) throw new Error("nsecが不正です");
+      priv=d.bytes;
+    } else priv=hexToBytes(v);
+    if(priv.length!==32) throw new Error("鍵は32バイトである必要があります");
+    pubFromPriv(priv);
+    keyCache.clear(); adoptKey(priv); await Vault.save(); Net.resub();
+    $("#keyIn").value=""; sys("鍵を読み込みました。鍵ID: "+ID.fp);
+  }catch(err){ fail("読み込み失敗: "+err.message); }
+};
+function currentRelayUrls(){
+  const saved=store.get("wmec.relays");
+  if(!saved) return DEFAULT_RELAYS.slice();
+  try{ const a=JSON.parse(saved); return Array.isArray(a)&&a.length?a:DEFAULT_RELAYS.slice(); }
+  catch{ return DEFAULT_RELAYS.slice(); }
+}
+$("#btnRelayApply").onclick=()=>{
+  const urls=$("#relayList").value.split(/\n+/).map(s=>s.trim())
+    .filter(s=>/^wss?:\/\/.+/i.test(s)).slice(0,10);
+  if(!urls.length){ fail("wss:// で始まるURLを1行以上入力してください。"); return; }
+  store.set("wmec.relays",JSON.stringify(urls)); Net.start(urls);
+  sys("リレーを "+urls.length+" 局に再設定しました。");
+};
+$("#btnRelayReset").onclick=()=>{
+  store.del("wmec.relays");
+  $("#relayList").value=DEFAULT_RELAYS.join("\n");
+  Net.start(DEFAULT_RELAYS.slice()); sys("リレーを既定に戻しました。");
+};
+["optAutoAccept","optThumb","optMaxMb"].forEach(k=>{
+  const el=$("#"+k), saved=store.get("wmec."+k);
+  if(saved!==null){ if(el.type==="checkbox") el.checked=saved==="1"; else el.value=saved; }
+  el.addEventListener("change",()=>store.set("wmec."+k, el.type==="checkbox"?(el.checked?"1":"0"):el.value));
+});
+
+async function packCode(o){
+  const b=enc(JSON.stringify(o));
+  if(typeof CompressionStream==="undefined") return "CL0."+b64u.enc(b);
+  const buf=await new Response(new Blob([b]).stream()
+    .pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+  return "CL1."+b64u.enc(new Uint8Array(buf));
+}
+async function unpackCode(s){
+  s=String(s).trim().replace(/\s+/g,"");
+  const i=s.indexOf("."); if(i<0) throw new Error("コードの形式が不正");
+  const tag=s.slice(0,i), u8=b64u.dec(s.slice(i+1));
+  if(tag==="CL0") return JSON.parse(DEC.decode(u8));
+  if(tag==="CL1"){
+    const buf=await new Response(new Blob([u8]).stream()
+      .pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+    return JSON.parse(DEC.decode(buf));
+  }
+  throw new Error("未知のコード形式");
+}
+function waitIce(pc){
+  return new Promise(res=>{
+    if(pc.iceGatheringState==="complete") return res();
+    const to=setTimeout(done,6000);
+    function done(){ clearTimeout(to); pc.removeEventListener("icegatheringstatechange",chk); res(); }
+    function chk(){ if(pc.iceGatheringState==="complete") done(); }
+    pc.addEventListener("icegatheringstatechange",chk);
+  });
+}
+$("#btnMOffer").onclick=async()=>{
+  if(LINKS.size>=MAX_LINKS){ fail("接続数の上限です。"); return; }
+  try{
+    const tmp="manual:"+bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
+    const L=makeLink(tmp); L.manual=true; L.manualDirect=true; L.role="caller";
+    L.pc=newPC(L); wireDC(L,L.pc.createDataChannel("wmec",{ordered:true}));
+    const o=await L.pc.createOffer(); await L.pc.setLocalDescription(o);
+    sys("ICE候補を収集中"); await waitIce(L.pc);
+    $("#mCode").value=await packCode({r:"o",d:L.pc.localDescription});
+    sys("接続コードを生成しました。相手に渡してください。");
+  }catch(e){ fail("生成失敗: "+e.message); }
+};
+$("#btnMAccept").onclick=async()=>{
+  try{
+    const p=await unpackCode($("#mCode").value);
+    if(p.r==="o"){
+      const tmp="manual:"+bytesToHex(crypto.getRandomValues(new Uint8Array(8)));
+      const L=makeLink(tmp); L.manual=true; L.manualDirect=true; L.role="callee";
+      L.pc=newPC(L); L.pc.ondatachannel=e=>wireDC(L,e.channel);
+      await L.pc.setRemoteDescription(p.d);
+      const a=await L.pc.createAnswer(); await L.pc.setLocalDescription(a);
+      sys("ICE候補を収集中"); await waitIce(L.pc);
+      $("#mCode").value=await packCode({r:"a",d:L.pc.localDescription});
+      sys("応答コードを生成しました。相手に返してください。");
+    } else if(p.r==="a"){
+      const L=[...LINKS.values()].find(x=>x.manual&&x.role==="caller"&&!x.remoteSet);
+      if(!L){ fail("先に接続コードを生成してください。"); return; }
+      await L.pc.setRemoteDescription(p.d); L.remoteSet=true;
+      sys("応答を受け取りました。");
+    } else throw new Error("種別不明のコード");
+  }catch(e){ fail("受理失敗: "+e.message); }
+};
+
+$("#btnLoop").onclick=async e=>{
+  const b=e.target; b.disabled=true; b.textContent="診断中";
+  sys("ループバック診断を開始");
+  const a=new RTCPeerConnection({iceServers:ICE_SERVERS});
+  const z=new RTCPeerConnection({iceServers:ICE_SERVERS});
+  let done=false;
+  const fin=v=>{ if(done) return; done=true;
+    try{ a.close(); z.close(); }catch{}
+    v?sys("診断: 合格。WebRTCは動作しています")
+     :fail("診断: 不合格。WebRTCが遮断されている可能性があります");
+    b.disabled=false; b.textContent="ループバック自己診断"; };
+  const to=setTimeout(()=>fin(false),12000);
+  try{
+    a.onicecandidate=ev=>ev.candidate&&z.addIceCandidate(ev.candidate).catch(()=>{});
+    z.onicecandidate=ev=>ev.candidate&&a.addIceCandidate(ev.candidate).catch(()=>{});
+    z.ondatachannel=ev=>{ ev.channel.onmessage=m=>{ sys("診断: 疎通 OK"); clearTimeout(to); fin(true); }; };
+    const ch=a.createDataChannel("selftest");
+    ch.onopen=()=>{ sys("診断: チャネル開通 OK"); ch.send("PING"); };
+    const o=await a.createOffer(); await a.setLocalDescription(o);
+    await z.setRemoteDescription(o);
+    const an=await z.createAnswer(); await z.setLocalDescription(an);
+    await a.setRemoteDescription(an);
+    sys("診断: シグナリング交換 OK");
+  }catch(err){ clearTimeout(to); fail("診断: 例外 "+err.message); fin(false); }
+};
+$("#btnCrypto").onclick=async e=>{
+  const b=e.target; b.disabled=true; b.textContent="検査中";
+  sys("暗号部の自己検査を開始");
+  let ok=0,ng=0;
+  const chk=(n,c)=>{ c?ok++:ng++; logLine(c?"sec":"err",c?"#CHECK":"!CHECK",n+(c?" OK":" FAIL")); };
+  try{
+    const sk=hexToBytes("b7e151628aed2a6abf7158809cf4f3c762e7160f38b4da56a784d9045190cfef");
+    const msg=hexToBytes("243f6a8885a308d313198a2e03707344a4093822299f31d0082efa98ec4e6c89");
+    const aux=hexToBytes("0000000000000000000000000000000000000000000000000000000000000001");
+    chk("BIP-340 公開鍵導出",
+      bytesToHex(pubFromPriv(sk))==="dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659");
+    chk("BIP-340 署名ベクタ",
+      bytesToHex(await schnorrSign(msg,sk,aux))==="6896bd60eeae296db48a229ff71dfe071bde413e6d43f917dc8dcf8c78de33418906d11ac976abccb20b091292bff4ea897efcb639ea871cfa95f6de339e4b0a");
+    const sig=await schnorrSign(msg,sk);
+    chk("署名検証",await schnorrVerify(sig,msg,pubFromPriv(sk)));
+    const bad=sig.slice(); bad[40]^=1;
+    chk("改竄署名の拒否",!(await schnorrVerify(bad,msg,pubFromPriv(sk))));
+    chk("NIP-19 npub",
+      bech32Encode("npub",hexToBytes("3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"))
+      ==="npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6");
+    const k1=newKeypair(), k2=newKeypair();
+    chk("ECDH 対称性",bytesToHex(ecdhX(k1.priv,k2.pub))===bytesToHex(ecdhX(k2.priv,k1.pub)));
+    const s1=await safetyNumber(bytesToHex(k1.pub),bytesToHex(k2.pub));
+    chk("Safety Number 一致 (60桁)",
+      s1.join("")===(await safetyNumber(bytesToHex(k2.pub),bytesToHex(k1.pub))).join("")&&s1.join("").length===60);
+
+    /* 2本の独立したラチェットが互いに干渉しないこと */
+    const mkPair=async(a,b)=>{
+      const ea=newKeypair(), eb=newKeypair();
+      const sa=newSec(), sb=newSec();
+      sa.eph=ea; sb.eph=eb;
+      const save=ID.priv, savePub=ID.pub, saveHex=ID.pubHex;
+      ID.priv=a.priv; ID.pub=a.pub; ID.pubHex=bytesToHex(a.pub);
+      await deriveSession(sa,b.pub,eb.pub);
+      ID.priv=b.priv; ID.pub=b.pub; ID.pubHex=bytesToHex(b.pub);
+      await deriveSession(sb,a.pub,ea.pub);
+      ID.priv=save; ID.pub=savePub; ID.pubHex=saveHex;
+      sa.ready=sb.ready=true;
+      return [sa,sb];
+    };
+    const A=newKeypair(), B=newKeypair(), C=newKeypair();
+    const [ab,ba]=await mkPair(A,B);
+    const [ac,ca]=await mkPair(A,C);
+    const first = ab.CKs?ab:ba, firstPeer = ab.CKs?ba:ab;
+    const f1=await ratchetEncrypt(first,enc("組1"));
+    chk("組1の往復",DEC.decode(await ratchetDecrypt(firstPeer,f1))==="組1");
+    const second = ac.CKs?ac:ca, secondPeer = ac.CKs?ca:ac;
+    const f2=await ratchetEncrypt(second,enc("組2"));
+    chk("組2の往復",DEC.decode(await ratchetDecrypt(secondPeer,f2))==="組2");
+    let cross=false;
+    try{ await ratchetDecrypt(secondPeer,f1); }catch{ cross=true; }
+    chk("別の組の鍵では復号できない",cross);
+
+    /* ルームの合図 */
+    const rid=crypto.getRandomValues(new Uint8Array(32));
+    const rk=await roomDeriveKey(rid);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},rk,enc("presence")));
+    const rk2=await roomDeriveKey(crypto.getRandomValues(new Uint8Array(32)));
+    let no=false;
+    try{ await crypto.subtle.decrypt({name:"AES-GCM",iv},rk2,ct); }catch{ no=true; }
+    chk("別のルームからは復号できない",no);
+    chk("同じルームなら開ける",
+      DEC.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv},rk,ct))==="presence");
+
+    /* 記録の封と会話識別子 */
+    const hraw=crypto.getRandomValues(new Uint8Array(32));
+    const hk=await aesKey(hraw);
+    const hm=await crypto.subtle.importKey("raw",hraw,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    const cid=async tag=>bytesToHex(new Uint8Array(await crypto.subtle.sign("HMAC",hm,enc("conv:"+tag)))).slice(0,32);
+    const peerA="a".repeat(64);
+    chk("会話識別子が決定的", (await cid("peer:"+peerA))===await cid("peer:"+peerA));
+    chk("識別子から相手が割れない",
+      !(await cid("peer:"+peerA)).includes(peerA.slice(0,12)) && /^[0-9a-f]{32}$/.test(await cid("peer:"+peerA)));
+    const hm2=await crypto.subtle.importKey("raw",crypto.getRandomValues(new Uint8Array(32)),
+      {name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    chk("鍵が違えば別の識別子",
+      (await cid("peer:"+peerA))!==bytesToHex(new Uint8Array(await crypto.subtle.sign("HMAC",hm2,enc("conv:peer:"+peerA)))).slice(0,32));
+    const hiv=crypto.getRandomValues(new Uint8Array(12));
+    const body=JSON.stringify({d:"rx",k:"m",b:"test message"});
+    const hct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:hiv},hk,enc(body)));
+    chk("暗号化と復号が往復する",
+      DEC.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:hiv},hk,hct))===body);
+    chk("保存物に平文が残らない", !DEC.decode(hct).includes("月光"));
+    let hno=false;
+    try{ await crypto.subtle.decrypt({name:"AES-GCM",iv:hiv},
+      await aesKey(crypto.getRandomValues(new Uint8Array(32))),hct); }catch{ hno=true; }
+    chk("ロック中は履歴を復号できない", hno);
+
+    /* プロフィール */
+    const pA={n:"alice",s:"status",b:"bio",c:"violet",av:"AAAA",bn:""};
+    chk("プロフィール 版番号が鍵順に依存しない",
+      (await profVersion(pA))===await profVersion({bn:"",av:"AAAA",c:"violet",b:"bio",s:"status",n:"alice"}));
+    const dirty=profSanitize({n:"A".repeat(99),s:"改\n行",b:"x",c:"javascript:x",av:"<svg>",bn:"B".repeat(999999)});
+    chk("プロフィール 受信検疫",
+      dirty.n.length===PCAP.n&&!/[\r\n\t]/.test(dirty.s)&&dirty.c==="steel"&&dirty.av===""&&dirty.bn==="");
+  }catch(err){ ng++; fail("検査中に例外: "+err.message); }
+  sys("検査終了: "+ok+" 合格 / "+ng+" 不合格");
+  b.disabled=false; b.textContent="暗号部 自己検査";
+};
+
+/* ════════ §14 ロック画面 ════════ */
+let vMode="unlock";
+function entropyBits(s){
+  if(!s) return 0;
+  let sets=0;
+  if(/[a-z]/.test(s)) sets+=26;
+  if(/[A-Z]/.test(s)) sets+=26;
+  if(/[0-9]/.test(s)) sets+=10;
+  if(/[^A-Za-z0-9\s]/.test(s)) sets+=32;
+  if(/[^\x00-\x7F]/.test(s)) sets+=1500;
+  return Math.round(s.length*Math.log2(Math.max(sets,2)));
+}
+function paintTumblers(){
+  const bits=entropyBits($("#vPass").value);
+  $("#vBits").textContent=bits+" bit";
+  const lit=Math.min(6,Math.floor(bits/22));
+  document.querySelectorAll("#vTumblers i").forEach((el,i)=>{
+    el.className = i<lit ? (bits<66?"weak":"set") : "";
+  });
+}
+$("#vPass").addEventListener("input",()=>{ if(vMode==="create") paintTumblers(); });
+$("#vPass").addEventListener("keydown",e=>{ if(e.key==="Enter") $("#vGo").click(); });
+$("#vPass2").addEventListener("keydown",e=>{ if(e.key==="Enter") $("#vGo").click(); });
+function showVault(mode){
+  vMode=mode;
+  $("#vaultScreen").classList.remove("hidden");
+  $("#vPass").value=""; $("#vPass2").value=""; $("#vMsg").textContent="";
+  if(mode==="create"){
+    $("#vTitle").textContent="SET PASSPHRASE";
+    $("#vSub").textContent="秘密鍵と照合の記録をこの端末に保存します。復号にはこのパスフレーズが必要です。";
+    $("#vConfirmWrap").style.display=""; $("#vGo").textContent="作成";
+    $("#vPass").setAttribute("autocomplete","new-password");
+    $("#vReset").style.display="none"; paintTumblers();
+  } else {
+    $("#vTitle").textContent="LOCKED";
+    $("#vSub").textContent="パスフレーズを入力してください。";
+    $("#vConfirmWrap").style.display="none"; $("#vGo").textContent="ロック解除";
+    $("#vPass").setAttribute("autocomplete","current-password");
+    $("#vReset").style.display="";
+  }
+  setTimeout(()=>$("#vPass").focus(),60);
+}
+$("#vGo").onclick=async()=>{
+  const btn=$("#vGo"), msg=$("#vMsg"), pass=$("#vPass").value;
+  msg.textContent="";
+  if(vMode==="create"){
+    if(pass.length<10){ msg.textContent="パスフレーズは10文字以上にしてください。"; return; }
+    if(pass!==$("#vPass2").value){ msg.textContent="確認用の入力が一致しません。"; return; }
+  } else if(!pass){ msg.textContent="パスフレーズを入力してください。"; return; }
+  btn.disabled=true; btn.textContent="鍵を導出中";
+  await new Promise(r=>setTimeout(r,20));
+  try{
+    const priv = vMode==="create" ? await Vault.create(pass) : await Vault.unlock(pass);
+    $("#vaultScreen").classList.add("hidden");
+    await startSession(priv, vMode==="create");
+  }catch(e){
+    msg.textContent = vMode==="create" ? "作成に失敗しました: "+e.message
+                                       : "パスフレーズが違うか、保存データが壊れています。";
+  }finally{
+    btn.disabled=false; btn.textContent = vMode==="create" ? "作成" : "ロック解除";
+  }
+};
+$("#vReset").onclick=()=>{
+  if(!confirm("保存されている秘密鍵と照合の記録を削除します。現在の鍵は復元できず、既に配った招待リンクも無効になります。続行しますか？")) return;
+  store.del(VAULT_KEY); showVault("create");
+};
+function lockVault(manual){
+  dropAll(true); leaveRoom(false);
+  Net.stop(); keyCache.clear(); HIST.close();
+  if(ID.priv) ID.priv.fill(0);
+  Object.assign(ID,{priv:null,pub:null,pubHex:"",npub:"",fp:"",cs:""});
+  Vault.lock();
+  $("#pfStatus").value=""; $("#pfBio").value=""; paintAccentRow();
+  paintId(); paintPeers(); paintRoster(); paintSelected(); paintInstruments(); enableComposer();
+  showVault("unlock");
+  if(manual) sys("ロックしました。");
+}
+$("#btnLock").onclick=()=>lockVault(true);
+let idleAt=Date.now();
+["pointerdown","keydown","input"].forEach(t=>
+  document.addEventListener(t,()=>{ idleAt=Date.now(); },{passive:true}));
+setInterval(()=>{
+  if(!Vault.key||LINKS.size){ idleAt=Date.now(); return; }
+  if(Date.now()-idleAt>15*60*1000){ lockVault(false); sys("15分間操作がなかったためロックしました。"); }
+},30000);
+
+/* ════════ §15 版・完全性・例外 ════════ */
+const VERSION="1.0.0";
+const BUILD="2026-08-11";
+
+/* 想定外の例外は黙って落とさず、端末の記録に出す */
+window.addEventListener("error",e=>{
+  try{ fail("未処理の例外: "+(e.message||"unknown")+(e.filename?" @"+e.lineno:"")); }catch{}
+});
+window.addEventListener("unhandledrejection",e=>{
+  try{ fail("未処理の失敗: "+((e.reason&&e.reason.message)||String(e.reason||"unknown"))); }catch{}
+});
+
+async function digestOf(bytes){ return bytesToHex(await sha256(bytes)); }
+function showDigest(text,cls){
+  const d=$("#selfDigest");
+  d.textContent=text; d.className="digest"+(cls?" "+cls:"");
+}
+$("#btnDigest").onclick=async e=>{
+  const b=e.target; b.disabled=true; b.textContent="計算中";
+  showDigest("計算中","dim");
+  try{
+    const r=await fetch(location.href,{cache:"no-store"});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    const h=await digestOf(new Uint8Array(await r.arrayBuffer()));
+    showDigest("SHA-256\n"+h.replace(/(.{16})/g,"$1 ").trim());
+    sys("このページのSHA-256: "+h);
+  }catch(err){
+    showDigest("読み出せませんでした（"+err.message+"）。\n"+
+      "「ファイルから」で保存済みのファイルを指定してください。","bad");
+  }
+  b.disabled=false; b.textContent="計算する";
+};
+$("#btnDigestFile").onclick=()=>$("#digestFile").click();
+$("#digestFile").onchange=async e=>{
+  const f=e.target.files&&e.target.files[0]; e.target.value="";
+  if(!f) return;
+  showDigest("計算中","dim");
+  try{
+    const h=await digestOf(new Uint8Array(await f.arrayBuffer()));
+    showDigest(f.name+"\nSHA-256\n"+h.replace(/(.{16})/g,"$1 ").trim());
+    sys(f.name+" の SHA-256: "+h);
+  }catch(err){ showDigest("読み出せませんでした: "+err.message,"bad"); }
+};
+
+/* ════════ §16 起動 ════════ */
+let pendingInvite=null, pendingRoom=null;
+async function startSession(priv,isNew){
+  adoptKey(priv);
+  ID.cs=Vault.data.cs||"";
+  $("#callsign").value=ID.cs;
+  const mp=prof();
+  $("#pfStatus").value=mp.s||""; $("#pfBio").value=mp.b||"";
+  paintAccentRow(); paintId(); paintPeers(); paintRoom(); paintRoster();
+  paintSelected(); paintInstruments(); enableComposer();
+  $("#relayList").value=currentRelayUrls().join("\n");
+  if(Vault.data.hk){
+    const okh=await HIST.open(hexToBytes(Vault.data.hk));
+    if(okh) sys("履歴を読み込みました。");
+  }
+  Net.start(currentRelayUrls());
+  if(!POLL) POLL=setInterval(pollAll,1000);
+  sys("ロックを解除しました。鍵ID: "+ID.fp);
+  if(isNew){
+    sys("鍵を生成しました。表示名を入力してください。");
+    sys("接続後は Safety Number を別の手段で照合してください。未照合のままでは中間者攻撃を検出できません。");
+    sys("秘密鍵は Identity から書き出せます。制約は About に記載しています。");
+  }
+  sys("リレーへ接続中。");
+  if(!ID.cs) $("#callsign").focus();
+
+  const waitRelay=fn=>{
+    let w=0;
+    const t=setInterval(()=>{
+      w++;
+      if(Net.up){ clearInterval(t); fn(); }
+      else if(w>20){ clearInterval(t); fail("リレーに接続できませんでした。"); }
+    },1000);
+  };
+  if(pendingRoom){ const r=pendingRoom; pendingRoom=null;
+    sys("ルームの招待を検出。接続後に参加します。");
+    waitRelay(()=>joinRoom(r).catch(e=>fail("参加に失敗: "+e.message))); }
+  else if(pendingInvite){ const hex=pendingInvite; pendingInvite=null;
+    if(hex===ID.pubHex){ sys("この招待リンクは自分自身のものです。"); return; }
+    sys("招待リンクを検出: "+fingerprint(hex));
+    $("#dial").value=bech32Encode("npub",hexToBytes(hex));
+    waitRelay(()=>dial(hex,false).then(()=>{ const L=LINKS.get(hex); if(L) L.manualDirect=true; })
+      .catch(e=>fail("接続に失敗: "+e.message))); }
+}
+(function boot(){
+  sys("webrtc-mesh-e2ee-chat v"+VERSION+" ("+BUILD+")");
+  $("#verTag").textContent="v"+VERSION+" / "+BUILD;
+  if(!window.RTCPeerConnection){ fail("このブラウザはWebRTCに対応していません。"); return; }
+  const secure = location.protocol==="https:"||location.hostname==="localhost"
+              || location.hostname==="127.0.0.1"||location.protocol==="file:";
+  if(!secure){ fail("HTTPS または file:// で開いてください。"); $("#vaultScreen").classList.add("hidden"); return; }
+  if(!crypto.subtle){ fail("WebCryptoが使えません。"); $("#vaultScreen").classList.add("hidden"); return; }
+  const mr=location.hash.match(/[#&]r=(wmecroom1[0-9a-z]+)/i);
+  if(mr){ const d=bech32Decode(mr[1]); if(d&&d.hrp==="wmecroom"&&d.bytes.length===32) pendingRoom=d.bytes; }
+  const mc=location.hash.match(/[#&]c=(npub1[0-9a-z]+)/i);
+  if(mc){ const d=bech32Decode(mc[1]); if(d&&d.hrp==="npub"&&d.bytes.length===32) pendingInvite=bytesToHex(d.bytes); }
+  if(!store.ok) sys("この環境ではlocalStorageが使えません。鍵はタブを閉じると失われます。");
+  $("#vNote").textContent = Vault.exists()
+    ? "パスフレーズは保存されません。忘れると復号できなくなります。"
+    : "パスフレーズから PBKDF2-SHA256 を60万回かけて鍵を作り、秘密鍵をAES-256-GCMで暗号化します。";
+  showVault(Vault.exists()?"unlock":"create");
+})();
+window.addEventListener("beforeunload",e=>{
+  if(LINKS.size){
+    for(const L of LINKS.values()) if(!L.manual) try{ signalTo(L.peer,{v:1,s:L.sid,t:"bye"}); }catch{}
+    e.preventDefault(); e.returnValue="";
+  }
+});
+</script>
+</body>
+</html>
